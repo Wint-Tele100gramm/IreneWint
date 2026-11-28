@@ -10,15 +10,19 @@
 # Протокол (WebSocket, путь "/"):
 #   клиент -> сервер, текст:  {"type":"hello","room":"kitchen","name":"Кухня","token":"...","rate":16000,"fw":"1.0","volume":70}
 #                             {"type":"vad","state":"start"} / {"type":"vad","state":"end","level":1234}
+#                             (прошивка «-wake»: {"type":"wake_word"} — клиент услышал «Руслана»; фраза после него —
+#                              {"type":"vad","state":"start","wake":true}: имя в её тексте уже не нужно)
 #                             {"type":"text","text":"руслана привет"}         (отладка: команда текстом)
 #                             {"type":"meter","level":..,"noise":..,"gain":..}  {"type":"state","gain":..,"vad":..,...}
 #                             (прошивка 2.0+: в hello есть "caps":["config","meter","agc"] и настройки микрофона;
 #                              3.1+ на S3: "aec" — эхо- и шумоподавление, в config/state ключи "aec","ns";
-#                              3.2+: "ota" — обновление прошивки через сервер, в hello "target": esp32/esp32s3)
+#                              3.2+: "ota" — обновление прошивки через сервер, в hello "target": esp32/esp32s3;
+#                              3.6-wake: "wake" — слово активации на клиенте, в config/state "wake", "wake_cut" (порог, %))
 #                             {"type":"ota","state":"download","pct":40} / "done" / "error","msg":"..."  (ход обновления)
 #   сервер -> клиент:         {"type":"ota","url":"http://<сервер>:8765/fw/<файл>?key=..","md5":"..","size":..,"version":".."}
 #   клиент -> сервер, binary: PCM s16le mono 16 кГц (только пока клиент слышит речь)
 #   сервер -> клиент, текст:  {"type":"welcome","volume":70} {"type":"wake"} {"type":"idle"}
+#                             ("wake" — слушать следующую фразу без имени: сказали только «Руслана» или идёт диалог)
 #                             {"type":"tts_start","rate":22050} ... {"type":"tts_end"}
 #                             {"type":"volume","value":0..100} {"type":"error","message":"..."}
 #                             {"type":"config","gain":..,"vad":..,"hang":..,"agc":true,"agc_max":30}
@@ -80,7 +84,8 @@ DEFAULT_OPTIONS = {
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OPTIONS_FILE = os.path.join(ROOT, "options", "rooms.json")   # все настройки Русланы — в папке options
 OLD_OPTIONS_FILE = os.path.join(ROOT, "runva_rooms.json")    # здесь они лежали до версии с одной папкой
-MIC_KEYS = ("gain", "vad", "hang", "agc", "agc_max", "aec", "ns")   # настройки микрофона клиента (2.0+; aec/ns — 3.1+ на S3)
+# настройки микрофона клиента (2.0+; aec/ns — 3.1+ на S3; wake/wake_cut — прошивка «-wake»)
+MIC_KEYS = ("gain", "vad", "hang", "agc", "agc_max", "aec", "ns", "wake", "wake_cut", "wake_word")
 SNAP_RATE = 22050            # частота потоков Snapcast (scripts/rk3528/snapserver.conf) — на ней играют клиенты 3.0+
 
 
@@ -143,10 +148,14 @@ class Room:
         max_bytes = int(self.server.options["max_segment_sec"] * 16000 * 2)
         seg_bytes = 0
         parts = []   # у клиентов с VAD фраза собирается целиком до конца сегмента
+        woken = False   # фраза после слова активации, которое услышал сам клиент
         while True:
             item = self.audio_q.get()
             if item is None:
                 return
+            if item == "WAKE":
+                woken = True
+                continue
             if item == "END" or seg_bytes > max_bytes:
                 text = rec.finish()
                 parts.append(text)
@@ -154,7 +163,8 @@ class Room:
                 parts, seg_bytes, self.wake_sent = [], 0, False
                 self._dump_segment(full)
                 if full:
-                    self._phrase(full)
+                    self._phrase(full, woken)
+                woken = False
                 if item == "END":
                     continue
             if isinstance(item, bytes):
@@ -209,7 +219,10 @@ class Room:
         except Exception as e:
             logger.warning(f"Не удалось сохранить звук фразы: {e}")
 
-    def _phrase(self, text):
+    def _phrase(self, text, woken=False):
+        if woken and not self.server.has_name(text):
+            # клиент сам услышал «Руслана» и прислал только команду после слова
+            text = self.server.core.voiceAssNames[0] + " " + text
         if self.speaking and self.server.is_stop_phrase(text) and not self.server.has_name(text):
             self.server.interrupt(self, text)   # "стоп" во время ответа — просто замолчать
             return
@@ -499,7 +512,12 @@ class RoomServer:
                 logger.exception(e)
             finally:
                 if kind == "cmd":
-                    room.send_json({"type": "idle"})
+                    if self.context_room is room and "wake" in room.caps:
+                        # диалог продолжается (игра, вопрос): клиент со словом активации иначе не услышит ответ
+                        # без «Руслана» — просим его послушать следующую фразу, как только договорит
+                        room.send_json({"type": "wake"})
+                    else:
+                        room.send_json({"type": "idle"})
 
     def _ticker(self):
         while True:
@@ -763,6 +781,10 @@ class RoomServer:
                 t = data.get("type")
                 if t == "vad" and data.get("state") == "end":
                     room.end_segment(int(data.get("level", 0)))
+                elif t == "vad" and data.get("state") == "start" and data.get("wake"):
+                    room.audio_q.put("WAKE")
+                elif t == "wake_word":
+                    logger.info(f"{room.name}: клиент услышал слово активации")
                 elif t == "text":
                     room.level = int(data.get("level", 1 << 30))
                     room._phrase(str(data.get("text", "")).lower().strip())

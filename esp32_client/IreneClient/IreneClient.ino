@@ -10,6 +10,9 @@
 //  - 3.2: обновление прошивки через сервер Русланы (веб-интерфейс) с откатом, если новая не заработала
 //  - 3.3: два микрофона (MIC_COUNT 2): эхоподавление, разделение источников и выбор канала ESP-SR AFE
 //  - 3.5: помощник теперь называется Руслана: точка доступа настройки — Ruslana-XXXXXX
+//  - 3.6: две прошивки из одного скетча (config.h, WAKE_WORD): обычная — вся речь идёт на сервер, имя ищет сервер;
+//         «-wake» (только S3) — клиент сам слышит слово «Руслана» (модель microWakeWord, wake_word.h) и отправляет
+//         на сервер только команду после него
 //
 // Протокол описан в начале runva_rooms.py.
 //
@@ -18,6 +21,7 @@
 //                   Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)", USB CDC On Boot "Disabled" (адаптер с CH9102);
 //   ESP32:          плата "ESP32 Dev Module", Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)";
 //   библиотеки: WiFiManager (tzapu), WebSockets (Markus Sattler), ArduinoJson (Benoit Blanchon).
+//   прошивка со словом активации (WAKE_WORD 1 в config.h) — ещё Chirale_TensorFlowLite (Spazio Chirale).
 //   Работает с ядром esp32 2.0.x и 3.x (в 3.x будет предупреждение о старом драйвере I2S — это нормально).
 
 #include <Arduino.h>
@@ -43,6 +47,9 @@
 #include "config.h"
 #include "snap_proto.h"
 #include "mic_aec.h"
+#if WAKE_WORD
+#include "wake_word.h"       // слово активации на клиенте: модель microWakeWord (нужна библиотека Chirale_TensorFlowLite)
+#endif
 
 // в ESP-IDF 5 (ядро Arduino 3.x) поля DMA переименованы, старые имена оставлены как устаревшие
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -61,8 +68,14 @@ static const int FRAME = 320;                       // 20 мс при 16 кГц
 static const int FRAMES_PER_PACKET = 4;             // отправляем пакетами по 80 мс
 static const int PREROLL_FRAMES = VAD_PREROLL_MS / 20;
 // метка прошивки: по ней сервер узнаёт версию и чип в загруженном файле .bin
+// версия прошивки со словом активации — с суффиксом "-wake": сервер не перепутает две прошивки при обновлении
 #define FW_TARGET CONFIG_IDF_TARGET
-const char FW_TAG[] __attribute__((used)) = "IRENE_FW:" FW_VERSION ":" FW_TARGET ":";
+#if WAKE_WORD
+  #define FW_BUILD FW_VERSION "-wake"
+#else
+  #define FW_BUILD FW_VERSION
+#endif
+const char FW_TAG[] __attribute__((used)) = "IRENE_FW:" FW_BUILD ":" FW_TARGET ":";
 
 static const int AMP_CH = AMP_STEREO ? 2 : 1;       // каналов в очереди музыки (на выход всегда L и R)
 static const int BLOCK = AMP_RATE >= 44100 ? 512 : 256;   // блок воспроизведения = один буфер DMA (11,6 мс)
@@ -82,6 +95,8 @@ struct Settings {
   int agcMaxDb = DEFAULT_AGC_MAX_DB;
   bool aec = DEFAULT_AEC;
   bool ns = DEFAULT_NS;
+  bool wake = DEFAULT_WAKE;               // слушать слово активации на клиенте (прошивка с WAKE_WORD 1)
+  int wakeCut = 0;                        // порог слова, % (0 — из модели)
 } cfg;
 float micGain = 4.0f;                    // линейное усиление из cfg.micGainDb
 bool gainDirty = false;                  // автоусиление поменяло усиление — сохранить позже
@@ -94,6 +109,16 @@ WebSocketsClient ws;
 volatile bool wsConnected = false;
 volatile int volumePct = DEFAULT_VOLUME;
 volatile uint32_t wakeUntil = 0;
+volatile bool wakeAfterPlay = false;     // сервер ждёт продолжения разговора — слушать, как только договорим ответ
+bool wakeHeard = false;                  // фраза начата после слова активации (сервер не ищет имя в тексте)
+
+// Слово активации на клиенте: прошивка с WAKE_WORD 1, модель запустилась и не выключена в веб-интерфейсе.
+// Тогда клиент молчит, пока не услышит «Руслана», а не отправляет на сервер всю речь в комнате.
+#if WAKE_WORD
+inline bool wakeMode() { return wakeword::ready && cfg.wake; }
+#else
+inline bool wakeMode() { return false; }
+#endif
 
 // воспроизведение
 StreamBufferHandle_t audioBuf;
@@ -193,6 +218,8 @@ void loadSettings() {
   cfg.agcMaxDb = prefs.getInt("agcmax", DEFAULT_AGC_MAX_DB);
   cfg.aec = prefs.getBool("aec", DEFAULT_AEC);
   cfg.ns = prefs.getBool("ns", DEFAULT_NS);
+  cfg.wake = prefs.getBool("wake", DEFAULT_WAKE);
+  cfg.wakeCut = prefs.getInt("wakecut", 0);
   prefs.end();
   setGain(cfg.micGainDb);
 }
@@ -211,6 +238,8 @@ void saveSettings() {
   prefs.putInt("agcmax", cfg.agcMaxDb);
   prefs.putBool("aec", cfg.aec);
   prefs.putBool("ns", cfg.ns);
+  prefs.putBool("wake", cfg.wake);
+  prefs.putInt("wakecut", cfg.wakeCut);
   prefs.end();
   gainDirty = false;
   gainSavedAt = millis();
@@ -749,6 +778,13 @@ void fillMicState(JsonDocument& doc) {
     doc["ns"] = cfg.ns;
   }
 #endif
+#if WAKE_WORD
+  if (wakeword::ready) {
+    doc["wake"] = cfg.wake;
+    doc["wake_cut"] = wakeword::cutoffPct;
+    doc["wake_word"] = WAKE_MODEL_WORD;
+  }
+#endif
 }
 
 void sendHello() {
@@ -758,7 +794,7 @@ void sendHello() {
   doc["name"] = cfg.roomName;
   doc["token"] = cfg.token;
   doc["rate"] = SAMPLE_RATE;
-  doc["fw"] = FW_VERSION;
+  doc["fw"] = FW_BUILD;
   doc["volume"] = (int)volumePct;
   doc["rssi"] = WiFi.RSSI();                 // для лога сервера: качество связи и причина перезагрузки
   doc["reset"] = resetReasonText;
@@ -776,6 +812,9 @@ void sendHello() {
   if (snapParser) caps.add("snap");        // музыка через Snapcast: сервер шлёт голос на 22050 Гц
 #if MIC_AEC
   if (micproc::ready) caps.add("aec");     // эхо- и шумоподавление: переключатели в веб-интерфейсе
+#endif
+#if WAKE_WORD
+  if (wakeword::ready) caps.add("wake");   // слово активации на клиенте: звук приходит только после него
 #endif
   fillMicState(doc);
   String s;
@@ -802,6 +841,16 @@ void applyServerConfig(JsonDocument& doc) {
   if (doc["agc_max"].is<int>()) cfg.agcMaxDb = constrain(doc["agc_max"].as<int>(), 0, 30);
   if (doc["aec"].is<bool>()) cfg.aec = doc["aec"].as<bool>();
   if (doc["ns"].is<bool>()) cfg.ns = doc["ns"].as<bool>();
+#if WAKE_WORD
+  if (doc["wake"].is<bool>()) cfg.wake = doc["wake"].as<bool>();
+  if (doc["wake_cut"].is<int>()) {
+    cfg.wakeCut = constrain(doc["wake_cut"].as<int>(), 30, 99);
+    wakeword::cutoffPct = cfg.wakeCut;
+  }
+  if (wakeword::ready)
+    Serial.printf("Настройки с сервера: слово активации %s, порог %d%%\n", cfg.wake ? "вкл" : "выкл (вся речь — на сервер)",
+                  wakeword::cutoffPct);
+#endif
   if (cfg.agc && cfg.micGainDb > cfg.agcMaxDb) setGain(cfg.agcMaxDb);
   saveSettings();
   Serial.printf("Настройки с сервера: эхоподавление %s, шумоподавление %s\n", cfg.aec ? "вкл" : "выкл",
@@ -820,7 +869,7 @@ void sendMeter(float level) {
 
 void sendVad(bool start, uint32_t level) {
   char buf[64];
-  if (start) snprintf(buf, sizeof(buf), "{\"type\":\"vad\",\"state\":\"start\"}");
+  if (start) snprintf(buf, sizeof(buf), "{\"type\":\"vad\",\"state\":\"start\"%s}", wakeHeard ? ",\"wake\":true" : "");
   else snprintf(buf, sizeof(buf), "{\"type\":\"vad\",\"state\":\"end\",\"level\":%u}", (unsigned)level);
   ws.sendTXT(buf);
 }
@@ -838,10 +887,13 @@ void onText(uint8_t* payload, size_t length) {
   } else if (!strcmp(t, "tts_end")) {
     ttsEnded = true;
   } else if (!strcmp(t, "wake")) {
-    wakeUntil = millis() + 6000;
+    // сервер ждёт команду (сказали только «Руслана») или продолжение разговора (игра, вопрос)
+    if (wakeMode() && playing) wakeAfterPlay = true;   // слушать начнём, когда договорим ответ
+    wakeUntil = millis() + WAKE_LISTEN_MS;
     led(true);
   } else if (!strcmp(t, "idle")) {
     wakeUntil = 0;
+    wakeAfterPlay = false;
     if (!playing) led(false);
   } else if (!strcmp(t, "volume") || !strcmp(t, "welcome")) {
     int v = doc[!strcmp(t, "volume") ? "value" : "volume"] | (int)volumePct;
@@ -977,6 +1029,8 @@ void endSpeech() {
   speechWithMusic = false;
   inSpeech = false;
   loudFrames = 0;
+  if (wakeMode()) wakeUntil = 0;           // команда сказана: дальше снова ждём слово (или «wake» от сервера)
+  wakeHeard = false;
   if (millis() > wakeUntil) led(false);
 }
 
@@ -1133,12 +1187,46 @@ void processMic() {
 
   if (!wsConnected) return;
 
+  if (wakeAfterPlay) {
+    // сервер ждёт продолжения разговора, а мы как раз договорили ответ: слушаем без слова активации
+    wakeAfterPlay = false;
+    wakeUntil = millis() + WAKE_LISTEN_MS;
+    led(true);
+  }
+#if WAKE_WORD
+  if (wakeMode() && !inSpeech && millis() >= wakeUntil) {
+    if (wakeUntil) {                       // ждали команду, но её не сказали
+      wakeUntil = 0;
+      led(false);
+    }
+    if (wakeword::feed(frame16, FRAME)) {
+      Serial.printf("Слово «%s» (%.0f%%) — слушаю команду\n", WAKE_MODEL_WORD, wakeword::peak * 100);
+      wakeword::peak = 0;
+      wakeUntil = millis() + WAKE_LISTEN_MS;
+      led(true);
+      prerollCount = 0;                    // само слово на сервер не уходит — только то, что сказано после него
+      loudFrames = 0;
+      ws.sendTXT("{\"type\":\"wake_word\"}");
+      return;
+    }
+  }
+#endif
+
   if (!inSpeech) {
     static uint32_t lastNoiseLog = 0;
     if (millis() - lastNoiseLog > 30000) {
       lastNoiseLog = millis();
       Serial.printf("Тишина: шум %.0f, речь начнётся с уровня %.0f; Wi-Fi %d дБм, обрывов %u\n", noiseFloor,
                     max(noiseFloor * VAD_START_RATIO, (float)cfg.vadLevel), WiFi.RSSI(), (unsigned)wifiDrops);
+#if WAKE_WORD
+      if (wakeMode()) {
+        // насколько близко модель подходила к слову за эти 30 с: помогает выбрать порог
+        Serial.printf("Слово активации: максимум %.0f%% при пороге %d%%, модель %.1f мс\n", wakeword::peak * 100,
+                      wakeword::cutoffPct, wakeword::invokes ? wakeword::invokeUs / 1000.0f / wakeword::invokes : 0.0f);
+        wakeword::peak = 0;
+        wakeword::invokeUs = wakeword::invokes = 0;
+      }
+#endif
     }
     // фоновый шум медленно подстраивается; пока играет музыка, она и есть фон — следуем за ней в обе стороны
     bool musicNow = millis() - musicHeardAt < 600;
@@ -1154,8 +1242,11 @@ void processMic() {
     bool echoLeft = musicNow && !(MIC_AEC && cfg.aec);
     float threshold = max(noiseFloor * (echoLeft ? MUSIC_VAD_RATIO : VAD_START_RATIO), (float)cfg.vadLevel);
     loudFrames = (rms > threshold) ? loudFrames + 1 : 0;
-    if (loudFrames >= VAD_START_FRAMES) {
+    // со словом активации речь отправляется, только пока ждём команду (после слова или «wake» от сервера)
+    bool listening = !wakeMode() || millis() < wakeUntil;
+    if (loudFrames >= VAD_START_FRAMES && listening) {
       inSpeech = true;
+      wakeHeard = wakeMode();
       speechWithMusic = musicNow;
       silenceMs = 0;
       speechMs = 0;
@@ -1188,7 +1279,8 @@ void processMic() {
     voicedSum += (uint32_t)rms;
     voicedCount++;
   }
-  uint32_t hang = (millis() < wakeUntil) ? cfg.hangMs * 2 : cfg.hangMs;
+  // после одного «Руслана» (без слова активации на клиенте) ждём команду вдвое дольше
+  uint32_t hang = (!wakeMode() && millis() < wakeUntil) ? cfg.hangMs * 2 : cfg.hangMs;
   if (silenceMs >= hang || speechMs >= VAD_MAX_MS) endSpeech();
 }
 
@@ -1291,7 +1383,7 @@ void confirmFirmware() {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.printf("\nКлиент Русланы %s\n", FW_VERSION);
+  Serial.printf("\nКлиент Русланы %s\n", FW_BUILD);
   if (LED_PIN >= 0) pinMode(LED_PIN, OUTPUT);
   if (AMP_SD >= 0) pinMode(AMP_SD, OUTPUT);
   ampEnable(false);
@@ -1334,8 +1426,8 @@ void setup() {
   {
     // защита: если запуск решётки однажды уронил клиента, больше не пробуем (пока не прошьют заново)
     prefs.begin("irene", false);
-    if (prefs.getString("afe_fw", "") != FW_VERSION) {   // новая прошивка — пробуем снова
-      prefs.putString("afe_fw", FW_VERSION);
+    if (prefs.getString("afe_fw", "") != FW_BUILD) {     // новая прошивка — пробуем снова
+      prefs.putString("afe_fw", FW_BUILD);
       prefs.putBool("afe_try", false);
     }
     bool crashed = prefs.getBool("afe_try", false);
@@ -1352,6 +1444,15 @@ void setup() {
     prefs.end();
   }
 #endif
+#endif
+#if WAKE_WORD
+  {
+    const char* err = wakeword::init();
+    if (cfg.wakeCut) wakeword::cutoffPct = cfg.wakeCut;
+    if (err) Serial.printf("!! Слово активации не запустилось: %s — вся речь идёт на сервер, как в обычной прошивке\n", err);
+    else Serial.printf("Слово активации «%s» готово: порог %d%%, %s\n", WAKE_MODEL_WORD, wakeword::cutoffPct,
+                       cfg.wake ? "включено" : "выключено в веб-интерфейсе");
+  }
 #endif
   xTaskCreatePinnedToCore(playerTask, "player", 4096, NULL, 5, NULL, 1);
 

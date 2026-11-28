@@ -3,6 +3,9 @@
 # Файл .bin — то, что даёт Arduino IDE: «Скетч → Экспорт скомпилированного бинарного файла» (IreneClient.ino.bin,
 # без bootloader и merged). По заголовку образа определяется чип (ESP32 или ESP32-S3), по метке
 # "IRENE_FW:<версия>:<чип>:" в теле — версия прошивки Русланы. Чужие прошивки и прошивки для другого чипа не принимаются.
+#
+# Прошивок для ESP32-S3 две: обычная (3.6) и со словом активации на клиенте (3.6-wake). Это разные «варианты»:
+# «Обновить все» даёт каждому клиенту свежую прошивку его варианта; сменить вариант — «Обновить» в карточке комнаты.
 
 import hashlib
 import json
@@ -31,6 +34,15 @@ def chip_of_model(model: str) -> str:
         if m.startswith(key):
             return key.lower()
     return "esp32" if m.startswith("ESP32") else ""
+
+
+def variant(version: str) -> str:
+    """"3.6-wake" -> "wake", "3.6" -> "" (обычная прошивка)."""
+    m = re.search(r"-([a-z]+)$", str(version or ""))
+    return m.group(1) if m else ""
+
+
+VARIANT_TITLES = {"": "обычная", "wake": "со словом активации"}
 
 
 def version_tuple(v: str):
@@ -69,13 +81,14 @@ def inspect(data: bytes) -> dict:
 def save(data: bytes, original_name: str = "") -> dict:
     info = inspect(data)
     os.makedirs(FW_DIR, exist_ok=True)
+    info["variant"] = variant(info["version"])
     name = f"irene-{info['chip']}-{info['version']}-{time.strftime('%Y%m%d-%H%M%S')}.bin"
     with open(os.path.join(FW_DIR, name), "wb") as f:
         f.write(data)
     info.update({"file": name, "uploaded": time.time(), "original": os.path.basename(original_name or "")})
     with open(os.path.join(FW_DIR, name + ".json"), "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False)
-    _cleanup(info["chip"])
+    _cleanup(info["chip"], variant(info["version"]))
     return info
 
 
@@ -118,8 +131,8 @@ def delete(name: str):
             pass
 
 
-def _cleanup(chip):
-    items = [i for i in list_all() if i["chip"] == chip]
+def _cleanup(chip, var=""):
+    items = [i for i in list_all() if i["chip"] == chip and variant(i["version"]) == var]
     items.sort(key=lambda i: i["uploaded"], reverse=True)
     for old in items[KEEP_PER_CHIP:]:
         delete(old["file"])

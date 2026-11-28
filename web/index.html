@@ -140,7 +140,9 @@ audio { height: 32px; max-width: 100%; }
       <summary style="margin:0">Прошивка клиентов — обновление по Wi-Fi</summary>
       <p class="hint">В Arduino IDE: «Скетч → Экспорт скомпилированного бинарного файла», затем выберите здесь файл
         <code>IreneClient.ino.bin</code> из папки <code>build</code> скетча (не <code>.merged.bin</code> и не <code>.bootloader.bin</code>).
-        Прошивки для ESP32 и ESP32-S3 разные — загрузите обе, если есть оба вида клиентов. Клиенту нужна прошивка 3.2+,
+        Прошивки для ESP32 и ESP32-S3 разные — загрузите обе, если есть оба вида клиентов. Для ESP32-S3 их ещё две:
+        обычная и со словом активации (версия с «-wake», клиент сам слышит «Руслана»). «Обновить все» обновляет каждый
+        клиент в пределах его прошивки, сменить одну на другую — кнопкой в карточке комнаты. Клиенту нужна прошивка 3.2+,
         более старые один раз обновите из Arduino IDE. Если новая прошивка не подключится к Руслане за 3 минуты, клиент сам вернётся к прежней.</p>
       <div class="row"><input type="file" id="fwFile" accept=".bin" class="grow"><button class="btn primary" id="fwUpload">Загрузить</button></div>
       <div class="list" id="fwList" style="margin-top:10px"></div>
@@ -368,13 +370,14 @@ function renderFw(list) {
   const box = $("#fwList");
   if (!list.length) { box.replaceChildren(el("div", { class: "empty" }, "Загруженных прошивок нет")); return; }
   box.replaceChildren(...list.map(f => el("div", { class: "item" },
-    el("span", { class: "what" }, `${f.version} · ${chipTitle(f.chip)} · ${Math.round(f.size / 1024)} КБ`),
+    el("span", { class: "what" }, `${f.version} · ${chipTitle(f.chip)}${/-wake$/.test(f.version) ? " · со словом активации" : ""} · ${Math.round(f.size / 1024)} КБ`),
     el("time", {}, new Date(f.uploaded * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })),
     el("button", { class: "btn", onclick: () => fwUpdate(f, "all") }, "Обновить все"),
     el("button", { class: "btn danger", onclick: async () => renderFw(await act(call("fw.delete", { file: f.file }), "Удалено")) }, "×"))));
 }
 async function fwUpdate(f, ids) {
-  const who = ids === "all" ? `все клиенты ${chipTitle(f.chip)} со старой прошивкой` : "этот клиент";
+  const kind = /-wake$/.test(f.version) ? "со словом активации" : "обычной";
+  const who = ids === "all" ? `все клиенты ${chipTitle(f.chip)} с ${kind} прошивкой постарше` : "этот клиент";
   if (!confirm(`Обновить ${who} до ${f.version}? Клиенты перезагрузятся (около минуты).`)) return;
   const r = await act(call("fw.update", { file: f.file, ids }));
   toast(r.started.length ? `Обновляются: ${r.started.join(", ")}` : "Обновлять некого — у всех эта версия или новее");
@@ -489,6 +492,9 @@ function renderRooms(force) {
     if (r.fw_new && !(r.ota && ["start", "download", "done"].includes(r.ota.state) && Date.now() / 1000 - r.ota.t < 300))
       card.append(el("div", { class: "row" }, el("span", { class: "grow sub" }, `Есть прошивка ${r.fw_new.version}`),
         el("button", { class: "btn", onclick: () => fwUpdate({ file: r.fw_new.file, version: r.fw_new.version, chip: r.target }, [r.id]) }, "Обновить")));
+    if (r.fw_other && !(r.ota && ["start", "download", "done"].includes(r.ota.state) && Date.now() / 1000 - r.ota.t < 300))
+      card.append(el("div", { class: "row" }, el("span", { class: "grow sub" }, `Есть прошивка ${r.fw_other.title}: ${r.fw_other.version}`),
+        el("button", { class: "btn", onclick: () => fwUpdate({ file: r.fw_other.file, version: r.fw_other.version, chip: r.target }, [r.id]) }, "Поставить")));
     card.append(slider("Голос", r.volume ?? 70, 0, 100, "", !r.connected, v => call("room.volume", { id: r.id, value: v }), r.id + "v"));
     card.append(...musicRow(r));
     const remoteCfg = !r.local && (r.caps || []).includes("config");
@@ -511,6 +517,16 @@ function renderRooms(force) {
         card.append(el("div", { class: "row" },
           box("aec", "Эхоподавление", "Убирает из микрофона музыку и голос своего динамика — Руслана слышит команды поверх музыки"),
           box("ns", "Шумоподавление", "Убирает ровный фон: вентилятор, гул")));
+      }
+      if ((r.caps || []).includes("wake")) {
+        // слово активации на клиенте (прошивка «-wake»): без него вся речь идёт на сервер, как в обычной прошивке
+        const word = r.wake_word || "Руслана";
+        const w = el("input", { type: "checkbox", checked: r.wake !== false });
+        w.addEventListener("change", async () => { try { await mic("wake", w.checked); renderRooms(true); } catch (e) { toast(e.message); } });
+        card.append(el("label", { class: "row", title: "Клиент сам слышит слово и отправляет на сервер только команду после него" },
+          w, el("span", {}, `Слово «${word}» слушает клиент`)));
+        if (r.wake !== false)
+          card.append(slider("Порог слова", r.wake_cut ?? 85, 30, 99, "%", false, v => mic("wake_cut", v), r.id + "wc"));
       }
       if (r.agc) card.append(slider("Не больше", r.agc_max ?? 30, 0, 30, " дБ", false, v => mic("agc_max", v), r.id + "am"));
       else card.append(slider("Микрофон", Math.round(r.gain ?? 12), 0, 30, " дБ", false, v => mic("gain", v), r.id + "g"));

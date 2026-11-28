@@ -362,13 +362,20 @@ class WebUI:
                                "assigned": True, "levels": []})
         latest = {}
         for f in firmware.list_all():
-            latest.setdefault(f["chip"], f)
+            latest.setdefault((f["chip"], firmware.variant(f["version"])), f)
         for r in result:
             chip = r.get("target") or firmware.chip_of_model(r.get("chip") or "")
-            f = latest.get(chip)
+            f = latest.get((chip, firmware.variant(str(r.get("fw") or ""))))
             if f and r.get("connected") and not r.get("local") and \
                     firmware.version_tuple(f["version"]) > firmware.version_tuple(str(r.get("fw") or "")):
                 r["fw_new"] = {"version": f["version"], "file": f["file"]}
+            if r.get("connected") and not r.get("local") and "ota" in (r.get("caps") or []):
+                # прошивка другого варианта для этого чипа (обычная <-> со словом активации) — можно сменить
+                mine = firmware.variant(str(r.get("fw") or ""))
+                for (c, var), other in latest.items():
+                    if c == chip and var != mine:
+                        r["fw_other"] = {"version": other["version"], "file": other["file"],
+                                         "title": firmware.VARIANT_TITLES.get(var, var)}
         music = self.music_state()
         for r in result:
             if r["id"] in music.get("rooms", {}):
@@ -458,12 +465,12 @@ class WebUI:
         room = self._room(params["id"])
         if "config" not in room.caps:
             raise ValueError("Прошивка клиента не умеет получать настройки — обновите её до 2.0")
-        limits = {"gain": (0, 30), "vad": (30, 5000), "hang": (300, 3000), "agc_max": (0, 30)}
+        limits = {"gain": (0, 30), "vad": (30, 5000), "hang": (300, 3000), "agc_max": (0, 30), "wake_cut": (30, 99)}
         cfg = {}
         for key, (lo, hi) in limits.items():
             if key in params:
                 cfg[key] = max(lo, min(hi, int(params[key])))
-        for key in ("agc", "aec", "ns"):
+        for key in ("agc", "aec", "ns", "wake"):
             if key in params:
                 cfg[key] = bool(params[key])
         if not cfg:
@@ -545,8 +552,9 @@ class WebUI:
                 if ids != "all":
                     skipped.append(f"{r.name}: другой чип ({firmware.CHIP_TITLES.get(chip, chip or '?')})")
                 continue
-            if ids == "all" and firmware.version_tuple(str(r.info.get("fw"))) >= firmware.version_tuple(info["version"]):
-                continue
+            if ids == "all" and (firmware.variant(str(r.info.get("fw"))) != firmware.variant(info["version"]) or
+                                 firmware.version_tuple(str(r.info.get("fw"))) >= firmware.version_tuple(info["version"])):
+                continue      # «все» — только клиенты с той же прошивкой (обычной или со словом активации) постарше
             if "ota" not in r.caps:
                 skipped.append(f"{r.name}: прошивка {r.info.get('fw')} не умеет обновляться через сервер — "
                                "один раз обновите из Arduino IDE")
