@@ -39,6 +39,3 @@ PLURAL = GenderDefinition(
     code='plural',
 )
 
-ALL_GENDERS = (FEMALE, MALE, NEUTER, PLURAL)
-
-ALL_GENDER_META_LABELS = (gender.label for gender in ALL_GENDERS)

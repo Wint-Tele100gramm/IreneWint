@@ -15,22 +15,6 @@ class WordCaseRU(Enum):
     INSTRUMENTAL = 'instrumental'
     PREPOSITIONAL = 'prepositional'
 
-    def format_check_phrase(self, phrase) -> str:
-        if self is WordCaseRU.NOMINATIVE:
-            return f"У меня есть {phrase}"
-        if self is WordCaseRU.GENITIVE:
-            return f"У меня нет {phrase}"
-        if self is WordCaseRU.DATIVE:
-            return f"Я рад {phrase}"
-        if self is WordCaseRU.ACCUSATIVE:
-            return f"Я вижу {phrase}"
-        if self is WordCaseRU.INSTRUMENTAL:
-            return f"Я доволен {phrase}"
-        if self is WordCaseRU.PREPOSITIONAL:
-            return f"Я думаю о {phrase}"
-
-        assert False, self
-
 
 class KnownFormsRU(NamedTuple):
     """Описывает формы существительного на русском языке."""

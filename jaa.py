@@ -47,7 +47,7 @@ import json
 # here we trying to use termcolor to highlight plugin info and errors during load
 try:
     from termcolor import cprint
-except Exception as e:
+except Exception:
     # not found? making a stub!
     def cprint(p,color=None):
         if color == None:
@@ -113,7 +113,7 @@ class JaaCore:
                         s = f.read()
                     saved_options = json.loads(s)
                     #print("Saved options", saved_options)
-                except Exception as e:
+                except Exception:
                     pass
 
                 res["default_options"]["v"] = res["version"]
@@ -219,7 +219,7 @@ def load_options(options_file=None,py_file=None,default_options={}):
             s = f.read()
         saved_options = json.loads(s)
         #print("Saved options", saved_options)
-    except Exception as e:
+    except Exception:
         pass
 
     # 3. calculating final options
