@@ -70,6 +70,8 @@ RECORD_FALLBACK = [
 ]
 RECORD_URL = "https://radiorecord.hostingradio.ru/{}.aacp"
 
+# Зайцев FM: адреса каналов берутся из каталога radio-browser.info (старый домен zaycevfm.cdnvideo.ru перестал
+# работать в 2026); этот список — названия каналов по-русски и запасные адреса, если каталог недоступен.
 ZAYCEV = [
     ("Поп", "pop"), ("Русские хиты", "rus"), ("Русский рок", "rurock"), ("Рэп", "rap"), ("Электроника", "electronic"),
     ("Диско", "disco"), ("Релакс", "relax"), ("RnB", "rnb"), ("Альтернатива", "alternative"), ("Метал", "metal"),
@@ -307,7 +309,8 @@ def _catalog():
         if _options.get("zaycev", True):
             st["zaycev"] = Station("zaycev", "Зайцев FM", ["зайцев", "зайцев фм", "зайцев эф эм", "зайцы", "zaycev"],
                                    [Genre(t, [u.format(k) for u in ZAYCEV_URLS], search=f"zaycev {k}")
-                                    for t, k in ZAYCEV])
+                                    for t, k in ZAYCEV],
+                                   loader=_zaycev_genres)
         if _options.get("popular", True):
             for i, (title, aliases, url) in enumerate(POPULAR):
                 st[f"pop{i}"] = Station(f"pop{i}", title, aliases, [Genre(title, url)], brand=False)
@@ -364,6 +367,52 @@ def _search_online(query):
                         f"{x.get('bitrate')} кбит/с)")
             return st
     return None
+
+
+def _rb_search(name, limit=100):
+    """Сырой поиск в radio-browser: станции с рабочим адресом, популярные первыми. [] — не нашлось или нет сети."""
+    servers = list(RB_SERVERS)
+    random.shuffle(servers)
+    for host in servers:
+        try:
+            url = (f"https://{host}/json/stations/search?" +
+                   urllib.parse.urlencode({"name": name, "limit": limit, "hidebroken": "true",
+                                           "order": "clickcount", "reverse": "true"}))
+            return [x for x in _http_json(url, timeout=8) if x.get("url_resolved") or x.get("url")]
+        except Exception as e:
+            logger.debug(f"radio-browser {host}: {e}")
+    return []
+
+
+def _zaycev_genres():
+    """Каналы Зайцев FM из radio-browser: «Zaycev.FM Pop», «Зайцев.FM - RnB»… -> жанры станции.
+    Известные каналы получают русское название из ZAYCEV, остальные — как в каталоге; старые адреса — запасом."""
+    found = {}
+    for q in ("zaycev", "зайцев"):
+        for x in _rb_search(q):
+            name = re.sub(r"\s+", " ", x.get("name", "")).strip()
+            m = re.match(r"^(radio\s+)?(zaycev|зайцев)[\s.]*(fm|фм)?[\s:\-–—|.]*(.*)$", name, re.I)
+            if not m:
+                continue
+            suffix = m.group(4).strip(" -–—()") or "Главный"
+            key = _skeleton(suffix)
+            if key not in found:                 # самый популярный вариант канала
+                found[key] = (suffix, x.get("url_resolved") or x.get("url"))
+    if not found:
+        logger.warning("Зайцев FM: каталог radio-browser недоступен или каналов нет — беру старые адреса")
+        return None
+    genres, used = [], set()
+    for title, k in ZAYCEV:                      # сначала известные каналы — с русскими названиями
+        hit = next((key for key, (suffix, _u) in found.items() if key not in used and
+                    (_score(k, suffix, False) > 0.8 or _score(title, suffix) > 0.85)), None)
+        if hit:
+            used.add(hit)
+            genres.append(Genre(title, [found[hit][1]] + [u.format(k) for u in ZAYCEV_URLS], aliases=[found[hit][0]]))
+    for key, (suffix, url) in found.items():
+        if key not in used:
+            genres.append(Genre(suffix, url))
+    logger.info(f"Зайцев FM: {len(genres)} каналов из каталога radio-browser")
+    return genres
 
 
 def _rb_click(host, uuid):

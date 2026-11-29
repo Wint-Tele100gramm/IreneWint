@@ -40,7 +40,7 @@ class MpvPlayer:
             except OSError:
                 pass
         # сообщения mpv (не открылся адрес, нет звукового устройства…) — в журнал Русланы, без строки состояния
-        args = ["mpv", "--idle=yes", "--no-video", "--input-terminal=no", "--msg-level=all=warn,statusline=no",
+        args = ["mpv", "--idle=yes", "--no-video", "--ytdl=no", "--input-terminal=no", "--msg-level=all=warn,statusline=no",
                 "--audio-display=no",
                 "--input-ipc-server=" + self.socket_path, "--cache=yes",
                 "--demuxer-max-bytes=8MiB"] + self.extra_args

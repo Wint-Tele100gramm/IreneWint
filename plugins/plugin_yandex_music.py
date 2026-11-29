@@ -300,6 +300,10 @@ class Player:
         self.last_error = ""
         self._radio_since = time.time()
         try:
+            # эфир приходит рывками: копим 3 с перед стартом и после провала, а не играем впритык (иначе на
+            # линии мультирума каждые несколько секунд тишина — snapserver не получает звук вовремя)
+            for opt, val in (("cache-pause-initial", True), ("cache-pause-wait", 3), ("demuxer-readahead-secs", 20)):
+                self.mpv.set("options/" + opt, val)
             self.mpv.load(self.radio.url)
             self.mpv.set("pause", False)
         except Exception as e:
@@ -422,6 +426,7 @@ class Player:
 
     def _play_current(self):
         track = self.current
+        self.mpv.set("options/cache-pause-initial", False)     # треки — сразу (буфер для радио, см. _play_radio)
         loaded = False
         self.last_error = ""
         for _ in range(3):  # если трек недоступен, пробуем следующий
