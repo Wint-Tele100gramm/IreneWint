@@ -43,7 +43,8 @@ class MpvPlayer:
         args = ["mpv", "--idle=yes", "--no-video", "--ytdl=no", "--input-terminal=no", "--msg-level=all=warn,statusline=no",
                 "--audio-display=no",
                 "--input-ipc-server=" + self.socket_path, "--cache=yes",
-                "--demuxer-max-bytes=8MiB"] + self.extra_args
+                # память: без этих ограничений mpv держит до 50 МБ уже сыгранного эфира (радио часами — растёт)
+                "--demuxer-max-bytes=8MiB", "--demuxer-max-back-bytes=512KiB"] + self.extra_args
         logger.info("Запуск mpv: " + " ".join(args))
         try:
             self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -176,7 +177,28 @@ class MpvPlayer:
             logger.debug(f"mpv {args}: {resp.get('error')}")
         return resp.get("data")
 
+    def running(self):
+        return self._proc is not None and self._proc.poll() is None
+
+    def quit(self):
+        """Закрыть mpv совсем (освободить память); следующая команда запустит его снова."""
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            self.command("quit", timeout=1.0)
+        except Exception:
+            pass
+        try:
+            proc.wait(3)
+        except Exception:
+            proc.kill()
+        self._proc = None
+        logger.info("mpv закрыт — музыка на этой линии не играет")
+
     def get(self, prop, default=None):
+        if not self.running():
+            return default          # не запускать mpv ради вопроса «что играет»
         try:
             v = self.command("get_property", prop)
             return default if v is None else v

@@ -208,6 +208,9 @@ def _line(sid):
     return next((p for p in _all_players() if p.stream == sid), None)
 
 
+IDLE_QUIT_SEC = 120     # через столько секунд после «стоп» mpv линии закрывается
+
+
 class Player:
     """Одна линия музыки: свой mpv, своя очередь треков. В мультируме mpv пишет PCM в fifo snapserver."""
 
@@ -495,6 +498,19 @@ class Player:
             self.radio = None
             if self.mpv._proc is not None:
                 self.mpv.stop()
+                if self.info:
+                    # мультирум: простаивающий mpv (≈30–40 МБ) закрываем — на приставке с 1 ГБ памяти каждая
+                    # линия на счету; громкость здесь всегда 100, так что перезапуск ничего не теряет
+                    if getattr(self, "_idle_timer", None):
+                        self._idle_timer.cancel()
+                    self._idle_timer = threading.Timer(IDLE_QUIT_SEC, self._idle_quit)
+                    self._idle_timer.daemon = True
+                    self._idle_timer.start()
+
+    def _idle_quit(self):
+        with self.lock:
+            if not self.active and self.radio is None:
+                self.mpv.quit()
 
     def describe(self):
         if self.radio is not None:
