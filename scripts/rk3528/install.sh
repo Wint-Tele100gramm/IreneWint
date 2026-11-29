@@ -176,7 +176,7 @@ if [ $LITE = 1 ]; then
   sudo tee /usr/local/sbin/irene-zram-swap >/dev/null <<'ZRAM'
 #!/bin/sh
 # Подкачка в сжатой памяти (zram) для Русланы: на свободном устройстве zram, если zram-подкачки ещё нет.
-swapon --show=NAME --noheadings 2>/dev/null | grep -q zram && exit 0
+grep -q '^/dev/zram' /proc/swaps && exit 0
 modprobe zram 2>/dev/null || true
 size=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) * 60 / 100 ))K
 dev=$(zramctl --find --size "$size" --algorithm zstd 2>/dev/null) || dev=$(zramctl --find --size "$size") || exit 1
@@ -196,8 +196,9 @@ WantedBy=multi-user.target
 UNIT
   sudo systemctl daemon-reload
   sudo systemctl enable irene-zram >/dev/null 2>&1 || true
-  if sudo systemctl restart irene-zram && swapon --show=NAME --noheadings | grep -q zram; then
-    echo "    zram-подкачка: $(swapon --show=NAME,SIZE --noheadings | grep zram | tr -s ' ' | paste -sd ',')"
+  # swapon и zramctl лежат в /usr/sbin — у обычного пользователя их нет в PATH; /proc/swaps читается всеми
+  if sudo systemctl restart irene-zram && grep -q '^/dev/zram' /proc/swaps; then
+    echo "    zram-подкачка: $(awk '/^\/dev\/zram/ {printf "%s %d МБ ", $1, $3/1024}' /proc/swaps)"
   else
     echo "!! zram-подкачка не включилась: journalctl -u irene-zram -n 20 (Руслана работает и без неё, но тесно)"
   fi
