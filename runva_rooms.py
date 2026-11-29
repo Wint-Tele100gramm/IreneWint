@@ -805,7 +805,10 @@ class RoomServer:
                     logger.info(f"{room.name}: клиент услышал слово активации")
                 elif t == "music_status":
                     # клиент в браузере: что играет на его линии музыки (для строки плеера)
-                    await ws.send(json.dumps(self._music_of(room.id), ensure_ascii=False))
+                    # в отдельном потоке: опрос mpv и snapserver занимает время, а этот цикл обслуживает всех
+                    # клиентов и мост музыки — пока он стоит, звук в браузер не идёт
+                    st = await asyncio.get_running_loop().run_in_executor(None, self._music_of, room.id)
+                    await ws.send(json.dumps(st, ensure_ascii=False))
                 elif t == "text":
                     room.level = int(data.get("level", 1 << 30))
                     room._phrase(str(data.get("text", "")).lower().strip(), bool(data.get("wake")))

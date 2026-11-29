@@ -320,7 +320,11 @@ const snap = (() => {
   let sock = null, timer = null, msgId = 1, want = false, retryMs = 2000;
   let fmt = null, bufferMs = 600, latencyMs = 0, volume = 100, muted = false;
   let diffs = [], diffUs = 0, next = 0, out = null, duckUntil = 0, lastChunk = 0;
-  const stats = { played: 0, late: 0, resync: 0 };      // для отладки: ruslanaSnap.stats в консоли браузера
+  // запас сверх bufferMs: растёт, если куски приходят с опозданием (Wi-Fi, занятая приставка) — звук
+  // отстаёт от колонок той же линии на эту величину, зато не рвётся; сбрасывается при переподключении
+  let extraMs = 0;
+  const EXTRA_MAX = 3000;
+  const stats = { played: 0, late: 0, resync: 0, extraMs: 0, maxLateMs: 0 };   // ruslanaSnap.stats в консоли
   const nowUs = () => (performance.timeOrigin + performance.now()) * 1000;
 
   function header(type, size) {
@@ -396,9 +400,19 @@ const snap = (() => {
       for (let i = 0; i < frames; i++) d[i] = pcm[i * fmt.ch + ch] / 32768;
     }
     // время сервера -> время этого браузера -> время звуковой карты (с поправкой на её задержку)
-    const playUs = tsUs - diffUs + (bufferMs - latencyMs) * 1000;
-    let at = c.currentTime + (playUs - nowUs()) / 1e6 - (c.outputLatency || c.baseLatency || 0);
-    if (at < c.currentTime + 0.005) { next = 0; stats.late++; return; }   // опоздал — пропускаем
+    const base = tsUs - diffUs + (bufferMs - latencyMs) * 1000;
+    const when = () => c.currentTime + (base + extraMs * 1000 - nowUs()) / 1e6 - (c.outputLatency || c.baseLatency || 0);
+    let at = when();
+    const lateMs = (c.currentTime + 0.01 - at) * 1000;
+    if (lateMs > 0) {
+      stats.late++; stats.maxLateMs = Math.max(stats.maxLateMs, Math.round(lateMs));
+      if (extraMs < EXTRA_MAX) {               // опоздал — добавляем запас (один раз будет пауза на эту величину)
+        extraMs = Math.min(EXTRA_MAX, extraMs + lateMs + 300);
+        stats.extraMs = Math.round(extraMs);
+        at = when();
+      }
+      if (at < c.currentTime + 0.005) { next = 0; return; }   // и с запасом не успел — пропускаем
+    }
     if (next && Math.abs(at - next) < 0.03) at = next;             // встык с предыдущим: без щелчков
     else if (next) stats.resync++;
     stats.played++;
@@ -412,7 +426,7 @@ const snap = (() => {
     const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + BASE + "snap?key=" + encodeURIComponent(cfg.key);
     sock = new WebSocket(url); sock.binaryType = "arraybuffer";
     sock.onopen = () => {
-      retryMs = 2000; diffs = []; next = 0;
+      retryMs = 2000; diffs = []; next = 0; extraMs = 0; stats.extraMs = 0;
       sendJson(T.HELLO, { Arch: "web", ClientName: "Ruslana web", HostName: cfg.name, ID: cfg.id, Instance: 1,
         MAC: "00:00:00:00:00:00", OS: navigator.platform || "browser", SnapStreamProtocolVersion: 2, Version: "0.31.0" });
       let k = 0;
