@@ -4,7 +4,7 @@ FROM $BUILD_FROM
 # Системные пакеты: Python, плеер mpv (Яндекс Музыка), Snapcast (музыка по комнатам), звуковые библиотеки
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        python3 python3-venv git curl bzip2 ca-certificates \
+        python3 python3-venv git curl bzip2 ca-certificates openssl \
         mpv snapserver libportaudio2 libsndfile1 alsa-utils \
     && rm -rf /var/lib/apt/lists/*
 

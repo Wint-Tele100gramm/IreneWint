@@ -26,6 +26,7 @@ logger = logging.getLogger("rooms")
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(ROOT, "web", "index.html")
+CLIENT_PAGE = os.path.join(ROOT, "web", "client.html")
 INGRESS_IP = "172.30.32.2"          # адрес Supervisor, через который идёт ingress дополнения Home Assistant
 
 
@@ -266,6 +267,13 @@ class WebUI:
             return None                                    # клиент ESP32 или страница (/ui) — WebSocket
         url = urllib.parse.urlsplit(request.path)
         path = url.path
+        if path in ("/client", "/client/", "/client.html"):
+            # клиент Русланы в браузере: своя комната, команды голосом и текстом (ключ — тот же, что у ESP32)
+            try:
+                with open(CLIENT_PAGE, "rb") as f:
+                    return self._http(connection, 200, f.read(), "text/html; charset=utf-8")
+            except OSError:
+                return self._http(connection, 500, "Нет файла web/client.html".encode(), "text/plain; charset=utf-8")
         if path in ("/", "/index.html"):
             try:
                 with open(PAGE, "rb") as f:

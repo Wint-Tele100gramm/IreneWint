@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#6c4cd8">
+<title>Руслана — клиент</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --text: #1d2125; --muted: #66707a; --line: #e2e5e9;
+  --accent: #6c4cd8; --accent-soft: #eee9fc; --ok: #1f9d55; --warn: #c27c0e; --bad: #d23c3c;
+  --input: #ffffff; --me: #6c4cd8; --me-text: #ffffff; --her: #ffffff; --shadow: 0 1px 2px rgba(0,0,0,.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a; --panel: #1e2125; --text: #e8eaed; --muted: #9aa3ad; --line: #30343a;
+    --accent: #a48bff; --accent-soft: #2b2540; --ok: #43c47a; --warn: #e3a13a; --bad: #f06a6a;
+    --input: #16181b; --me: #5a40c0; --me-text: #ffffff; --her: #24282d; --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); }
+.top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; max-width: 760px; margin: 0 auto; }
+.logo { font-weight: 700; font-size: 18px; }
+.room { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); flex: none; }
+.dot.on { background: var(--ok); } .dot.wait { background: var(--warn); }
+.icon-btn { margin-left: auto; background: none; border: 1px solid var(--line); color: var(--text); border-radius: 8px;
+  width: 36px; height: 36px; cursor: pointer; font-size: 18px; line-height: 1; }
+main { flex: 1; overflow-y: auto; }
+.log { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.msg { max-width: 82%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word;
+  box-shadow: var(--shadow); }
+.msg.me { align-self: flex-end; background: var(--me); color: var(--me-text); border-bottom-right-radius: 4px; }
+.msg.her { align-self: flex-start; background: var(--her); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.msg.heard { align-self: flex-end; background: transparent; color: var(--muted); border: 1px dashed var(--line);
+  box-shadow: none; font-size: 14px; }
+.msg .meta { display: block; font-size: 11px; opacity: .7; margin-top: 2px; }
+.sys { align-self: center; color: var(--muted); font-size: 13px; text-align: center; max-width: 92%; }
+.sys.bad { color: var(--bad); }
+.empty { color: var(--muted); text-align: center; margin-top: 18vh; padding: 0 24px; }
+.empty b { color: var(--text); }
+footer { background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.bar { max-width: 760px; margin: 0 auto; padding: 10px 12px; display: flex; gap: 8px; align-items: flex-end; }
+.bar textarea { flex: 1; resize: none; max-height: 120px; font: inherit; color: var(--text); background: var(--input);
+  border: 1px solid var(--line); border-radius: 18px; padding: 8px 14px; min-height: 40px; }
+.bar textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.send { width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
+  cursor: pointer; font-size: 18px; flex: none; }
+.mic { width: 56px; height: 56px; border-radius: 50%; border: 0; background: var(--accent-soft); color: var(--accent);
+  cursor: pointer; flex: none; display: grid; place-items: center; touch-action: none; user-select: none;
+  -webkit-user-select: none; position: relative; }
+.mic svg { width: 26px; height: 26px; }
+.mic.live { background: var(--bad); color: #fff; }
+.mic.auto { outline: 3px solid var(--ok); outline-offset: 2px; }
+.mic:disabled { opacity: .4; cursor: not-allowed; }
+.mic .ring { position: absolute; inset: -6px; border-radius: 50%; border: 3px solid var(--bad); opacity: 0;
+  transform: scale(var(--lvl, 1)); transition: transform .08s, opacity .2s; pointer-events: none; }
+.mic.live .ring { opacity: .5; }
+.status { max-width: 760px; margin: 0 auto; padding: 0 16px 6px; color: var(--muted); font-size: 12px; min-height: 18px; }
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text);
+  width: min(460px, calc(100vw - 32px)); padding: 18px; }
+dialog::backdrop { background: rgba(0,0,0,.4); }
+dialog h2 { margin: 0 0 12px; font-size: 18px; }
+label.f { display: block; margin-top: 12px; font-size: 13px; color: var(--muted); }
+label.f input, label.f select { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--text);
+  background: var(--input); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+label.c { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+label.c input { width: 18px; height: 18px; accent-color: var(--accent); }
+.hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+.btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px;
+  padding: 8px 14px; cursor: pointer; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+input[type=range] { accent-color: var(--accent); padding: 0 !important; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <span class="dot" id="dot" title="Нет связи"></span>
+    <span class="logo">Руслана</span>
+    <span class="room" id="roomTitle"></span>
+    <button class="icon-btn" id="openSettings" title="Настройки" aria-label="Настройки">⚙</button>
+  </div>
+</header>
+<main id="main"><div class="log" id="log">
+  <div class="empty" id="empty">Скажите команду кнопкой с микрофоном или напишите её внизу.<br>
+    <b>Нажмите и держите</b> — говорите, пока держите; <b>коснитесь</b> — слушаю до паузы.<br>
+    Имя «Руслана» говорить не нужно.</div>
+</div></main>
+<footer>
+  <div class="status" id="status"></div>
+  <div class="bar">
+    <textarea id="text" rows="1" placeholder="Команда текстом" enterkeyhint="send"></textarea>
+    <button class="send" id="send" title="Отправить" aria-label="Отправить">➤</button>
+    <button class="mic" id="mic" title="Говорить" aria-label="Говорить">
+      <span class="ring" id="ring"></span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    </button>
+  </div>
+</footer>
+
+<dialog id="settings">
+  <form method="dialog" id="settingsForm">
+    <h2>Настройки клиента</h2>
+    <label class="f">Ключ клиентов
+      <input id="sKey" type="password" autocomplete="current-password" required>
+      <span class="hint">Тот же, что у клиентов ESP32 и пароль веб-интерфейса (<code>token</code> в options/rooms.json).</span>
+    </label>
+    <label class="f">Название комнаты
+      <input id="sName" required placeholder="Гостиная">
+      <span class="hint">Как зона в Home Assistant — тогда «включи свет» включит свет в этой комнате.</span>
+    </label>
+    <label class="f">ID комнаты (латиницей)
+      <input id="sId" required pattern="[A-Za-z0-9_\-]+" placeholder="web-phone">
+      <span class="hint">У каждого браузера свой — иначе они будут вытеснять друг друга.</span>
+    </label>
+    <label class="f">Микрофон
+      <select id="sMode">
+        <option value="ptt">По кнопке — имя говорить не нужно</option>
+        <option value="auto">Слушать всё время — начинать с «Руслана»</option>
+      </select>
+    </label>
+    <label class="c"><input type="checkbox" id="sVoice"> Ответы голосом</label>
+    <label class="f">Громкость ответов
+      <input type="range" id="sVolume" min="0" max="100" step="5">
+    </label>
+    <div class="row">
+      <button class="btn" value="cancel" formnovalidate>Отмена</button>
+      <button class="btn primary" value="ok">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+// Клиент Русланы в браузере. Подключается к серверу комнат как клиент ESP32 (тот же протокол, путь "/"):
+// звук — PCM 16 кГц моно по кнопке или по своему детектору речи, команды — и текстом ({"type":"text"}).
+// Сервер присылает, что распознал ("heard"), ответ текстом ("reply") и голосом (tts_start / PCM / tts_end).
+
+const $ = s => document.querySelector(s);
+const STORE = "ruslana_client";
+const BASE = location.pathname.replace(/client(\.html)?\/?$/, "");     // "/" или путь ingress Home Assistant
+const RATE = 16000, FRAME = 320;                                        // 20 мс
+
+function loadCfg() {
+  let c = {};
+  try { c = JSON.parse(localStorage.getItem(STORE) || "{}"); } catch {}
+  return Object.assign({ key: "", name: "Браузер", id: "web-" + Math.random().toString(16).slice(2, 6),
+                         mode: "ptt", voice: true, volume: 80 }, c);
+}
+let cfg = loadCfg();
+function saveCfg() { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch {} }
+
+// ---------------------------------------------------------------- чат
+function scrollDown() { const m = $("#main"); m.scrollTop = m.scrollHeight; }
+function add(kind, text, meta) {
+  $("#empty")?.remove();
+  const d = document.createElement("div");
+  d.className = kind === "sys" || kind === "sys bad" ? kind : "msg " + kind;
+  d.textContent = text;
+  if (meta) { const m = document.createElement("span"); m.className = "meta"; m.textContent = meta; d.append(m); }
+  $("#log").append(d);
+  while ($("#log").children.length > 200) $("#log").firstChild.remove();
+  scrollDown();
+  return d;
+}
+const time = () => new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+function setStatus(t) { $("#status").textContent = t || ""; }
+
+// ---------------------------------------------------------------- связь
+let ws = null, online = false, retry = 1000, roomName = "";
+function connect() {
+  if (!cfg.key) { openSettings(); return; }
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + BASE;
+  setDot("wait", "Подключаюсь…");
+  ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "hello", room: cfg.id, name: cfg.name, token: cfg.key, rate: RATE,
+      fw: "web-1.0", chip: "браузер", caps: ["text"], volume: cfg.volume, text_only: !cfg.voice }));
+  };
+  ws.onmessage = ev => {
+    if (typeof ev.data !== "string") { playChunk(ev.data); return; }
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    switch (m.type) {
+      case "welcome":
+        online = true; retry = 1000; roomName = m.name || cfg.name;
+        setDot("on", "На связи");
+        $("#roomTitle").textContent = "· " + roomName;
+        if (m.name && m.name !== cfg.name)
+          add("sys", `Комната на сервере — «${m.name}» (назначена в веб-интерфейсе, вкладка «Комнаты»)`);
+        if (typeof m.volume === "number") setVolume(m.volume);
+        break;
+      case "error":
+        if (m.message === "bad token") { add("sys bad", "Неверный ключ клиентов"); cfg.key = ""; saveCfg(); }
+        else add("sys bad", m.message || "Ошибка сервера");
+        break;
+      case "heard": onHeard(m.text || ""); break;
+      case "reply": add("her", m.text, time()); break;
+      case "tts_start": ttsStart(m.rate || 22050); break;
+      case "tts_end": ttsEnd(); break;
+      case "wake": wakeUntil = Date.now() + 6000; setStatus("Слушаю продолжение…"); break;
+      case "idle": wakeUntil = 0; if (!capturing) setStatus(""); break;
+      case "volume": setVolume(m.value); break;
+    }
+  };
+  ws.onclose = () => {
+    const was = online; online = false;
+    setDot("", "Нет связи");
+    stopCapture(true);
+    if (!cfg.key) { openSettings(); return; }
+    if (was) add("sys", "Связь с Русланой потеряна — переподключаюсь");
+    setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);
+  };
+}
+function setDot(cls, title) { const d = $("#dot"); d.className = "dot " + cls; d.title = title; }
+function send(obj) { if (ws && ws.readyState === 1) { ws.send(typeof obj === "string" || obj instanceof ArrayBuffer ? obj : JSON.stringify(obj)); return true; } return false; }
+
+// ---------------------------------------------------------------- текстом
+function sendText() {
+  const t = $("#text").value.trim();
+  if (!t) return;
+  unlockAudio();
+  if (!send({ type: "text", text: t, wake: true })) { add("sys bad", "Нет связи с Русланой"); return; }
+  add("me", t, time());
+  $("#text").value = ""; autosize();
+  setStatus("Думаю…");
+}
+$("#send").addEventListener("click", sendText);
+$("#text").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); }
+});
+function autosize() { const t = $("#text"); t.style.height = "auto"; t.style.height = Math.min(120, t.scrollHeight) + "px"; }
+$("#text").addEventListener("input", autosize);
+
+let lastVoice = 0;
+function onHeard(text) {
+  if (!text) { if (Date.now() - lastVoice < 15000) setStatus("Не расслышала — повторите"); return; }
+  // по кнопке имя не нужно; в режиме «всё время» без имени Руслана фразу пропустит
+  const named = /\bрусл/i.test(text);
+  if (lastSegWake || named) { add("me", text, "🎤 " + time()); setStatus("Думаю…"); }
+  else add("heard", text, "услышано без «Руслана» — пропущено");
+}
+
+// ---------------------------------------------------------------- голос ответа
+let ctx = null, gain = null, nextTime = 0, ttsRate = 22050, playingUntil = 0;
+const sources = new Set();
+function audioCtx() {
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    gain = ctx.createGain(); gain.connect(ctx.destination);
+    gain.gain.value = cfg.volume / 100;
+  }
+  return ctx;
+}
+function unlockAudio() { const c = audioCtx(); if (c.state === "suspended") c.resume(); }
+function setVolume(v) { cfg.volume = Math.max(0, Math.min(100, v | 0)); saveCfg(); if (gain) gain.gain.value = cfg.volume / 100; }
+function ttsStart(rate) { ttsRate = rate; const c = audioCtx(); nextTime = Math.max(nextTime, c.currentTime + 0.08); setStatus("Отвечаю…"); }
+function playChunk(buf) {
+  if (!cfg.voice) return;
+  const c = audioCtx();
+  const pcm = new Int16Array(buf);
+  if (!pcm.length) return;
+  const b = c.createBuffer(1, pcm.length, ttsRate);
+  const ch = b.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const s = c.createBufferSource();
+  s.buffer = b; s.connect(gain);
+  if (nextTime < c.currentTime) nextTime = c.currentTime + 0.03;
+  s.start(nextTime);
+  nextTime += b.duration;
+  playingUntil = performance.now() + (nextTime - c.currentTime) * 1000;
+  sources.add(s); s.onended = () => sources.delete(s);
+}
+function ttsEnd() {
+  const left = Math.max(0, playingUntil - performance.now());
+  setTimeout(() => { if (!capturing && performance.now() >= playingUntil) setStatus(""); }, left + 50);
+}
+function stopVoice() { for (const s of sources) { try { s.stop(); } catch {} } sources.clear(); nextTime = 0; playingUntil = 0; }
+const speaking = () => performance.now() < playingUntil + 400;   // хвост эха
+
+// ---------------------------------------------------------------- микрофон
+let stream = null, node = null, srcNode = null;
+let capturing = false;          // сейчас идёт фраза на сервер
+let lastSegWake = false, wakeUntil = 0;
+let pttHeld = false, tapMode = false;
+let acc = new Float32Array(0), seg = { rmsSum: 0, frames: 0, silent: 0, voiced: 0, started: 0 };
+const vad = { noise: 200, loud: 0, preroll: [] };
+
+const WORKLET = `class Tap extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0] && inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+} registerProcessor("tap", Tap);`;
+
+async function startMic() {
+  if (stream) return true;
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { noMicHelp(); return false; }
+  try {
+    const c = audioCtx(); await c.resume();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    srcNode = c.createMediaStreamSource(stream);
+    if (c.audioWorklet) {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+      await c.audioWorklet.addModule(url);
+      node = new AudioWorkletNode(c, "tap");
+      node.port.onmessage = e => onSamples(e.data, c.sampleRate);
+      srcNode.connect(node);            // в динамик не подключаем: свой голос не слышен
+    } else {
+      node = c.createScriptProcessor(2048, 1, 1);
+      node.onaudioprocess = e => onSamples(e.inputBuffer.getChannelData(0), c.sampleRate);
+      srcNode.connect(node); node.connect(c.destination);
+    }
+    return true;
+  } catch (e) {
+    add("sys bad", "Микрофон недоступен: " + (e.message || e.name));
+    return false;
+  }
+}
+function stopMic() {
+  try { srcNode?.disconnect(); node?.disconnect(); } catch {}
+  stream?.getTracks().forEach(t => t.stop());
+  stream = node = srcNode = null;
+}
+
+// частота браузера (обычно 48 кГц) -> 16 кГц: среднее по окну (простой фильтр от наложения)
+let rsPos = 0;
+function onSamples(f32, sr) {
+  const ratio = sr / RATE;
+  const out = [];
+  let i = rsPos;
+  while (i + ratio <= f32.length) {
+    let s = 0; const a = Math.floor(i), b = Math.floor(i + ratio);
+    for (let k = a; k < b; k++) s += f32[k];
+    out.push(s / Math.max(1, b - a));
+    i += ratio;
+  }
+  rsPos = i - f32.length;            // доля отсчёта, перешедшая в следующий кусок
+  if (rsPos < 0) rsPos = 0;
+  const merged = new Float32Array(acc.length + out.length);
+  merged.set(acc); merged.set(out, acc.length);
+  let p = 0;
+  for (; p + FRAME <= merged.length; p += FRAME) onFrame(merged.subarray(p, p + FRAME));
+  acc = merged.slice(p);
+}
+
+function toPcm(frame) {
+  const pcm = new Int16Array(frame.length);
+  let sq = 0;
+  for (let i = 0; i < frame.length; i++) {
+    const v = Math.max(-1, Math.min(1, frame[i])) * 32767;
+    pcm[i] = v; sq += v * v;
+  }
+  return [pcm, Math.sqrt(sq / frame.length)];
+}
+
+function onFrame(frame) {
+  const [pcm, rms] = toPcm(frame);
+  $("#ring").style.setProperty("--lvl", (1 + Math.min(rms / 6000, 0.5)).toFixed(2));
+  if (speaking()) { vad.preroll = []; vad.loud = 0; return; }          // свой ответ не слушаем
+  const threshold = Math.max(vad.noise * 3, 350);
+  if (capturing) {
+    send(pcm.buffer);
+    seg.frames++; seg.rmsSum += rms;
+    if (rms > threshold) seg.voiced++;
+    seg.silent = rms > threshold * 0.6 ? 0 : seg.silent + 1;
+    const long = seg.frames * 20 > 12000;
+    const auto = cfg.mode === "auto" || tapMode;
+    // по кнопке: пока держат; касанием и «всё время»: до паузы 1 с (касанием — первые 5 с ждём начала речи)
+    if (long || (auto && !pttHeld && seg.silent * 20 > 1000 && (seg.voiced >= 3 || seg.frames * 20 > 5000)))
+      endSeg();
+    return;
+  }
+  // детектор речи (режим «слушать всё время»)
+  vad.preroll.push(pcm); if (vad.preroll.length > 15) vad.preroll.shift();     // 0,3 с до начала речи
+  if (rms < threshold) vad.noise = vad.noise * 0.995 + rms * 0.005;
+  if (cfg.mode !== "auto") return;
+  vad.loud = rms > threshold ? vad.loud + 1 : 0;
+  if (vad.loud >= 3 && online) beginSeg(Date.now() < wakeUntil);
+}
+
+function beginSeg(woken) {
+  if (!online) return false;
+  capturing = true;
+  lastSegWake = woken;
+  seg = { rmsSum: 0, frames: 0, silent: 0, voiced: 0, started: Date.now() };
+  send({ type: "vad", state: "start", ...(woken ? { wake: true } : {}) });
+  for (const p of vad.preroll) send(p.buffer);
+  vad.preroll = []; vad.loud = 0;
+  $("#mic").classList.add("live");
+  setStatus(woken ? "Слушаю…" : "Слышу речь…");
+  return true;
+}
+function endSeg() {
+  if (!capturing) return;
+  capturing = false; tapMode = false;
+  send({ type: "vad", state: "end", level: Math.round(seg.frames ? seg.rmsSum / seg.frames : 0) });
+  lastVoice = Date.now();
+  $("#mic").classList.remove("live");
+  setStatus("Распознаю…");
+  if (cfg.mode !== "auto") setTimeout(() => { if (!capturing && !speaking()) stopIdleMic(); }, 8000);
+}
+function stopCapture(silent) { if (capturing) { capturing = false; if (!silent) endSeg(); } $("#mic").classList.remove("live"); }
+function stopIdleMic() { if (cfg.mode !== "auto" && !capturing) stopMic(); }   // по кнопке микрофон не держим включённым
+
+// кнопка: держать — говорить, пока держат; коснуться — слушать до паузы; ещё касание — закончить
+let downAt = 0;
+$("#mic").addEventListener("pointerdown", async e => {
+  e.preventDefault();
+  unlockAudio();
+  if (capturing) { endSeg(); return; }
+  stopVoice();
+  downAt = Date.now(); pttHeld = true;
+  if (!(await startMic())) { pttHeld = false; return; }
+  if (!online) { add("sys bad", "Нет связи с Русланой"); pttHeld = false; return; }
+  beginSeg(true);
+  try { if (e.pointerId !== undefined) $("#mic").setPointerCapture(e.pointerId); } catch {}
+});
+function release() {
+  if (!pttHeld) return;
+  pttHeld = false;
+  if (!capturing) return;
+  if (Date.now() - downAt < 350) { tapMode = true; setStatus("Слушаю до паузы…"); return; }   // касание
+  endSeg();
+}
+$("#mic").addEventListener("pointerup", release);
+$("#mic").addEventListener("pointercancel", release);
+$("#mic").addEventListener("contextmenu", e => e.preventDefault());
+// пробел — как кнопка (если не пишем текст)
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && !e.repeat && document.activeElement !== $("#text") && !$("#settings").open) {
+    e.preventDefault(); $("#mic").dispatchEvent(new PointerEvent("pointerdown"));
+  }
+});
+document.addEventListener("keyup", e => {
+  if (e.code === "Space" && document.activeElement !== $("#text") && !$("#settings").open) { downAt = 0; release(); }
+});
+
+function noMicHelp() {
+  const https = location.protocol === "http:" && !BASE.includes("hassio_ingress")
+    ? `https://${location.hostname}:8766${BASE}client` : "";
+  add("sys bad", "Браузер даёт микрофон только защищённой странице (HTTPS)." +
+      (https ? ` Откройте ${https} и один раз примите сертификат Русланы. Текстом можно писать и здесь.` :
+               " Текстом можно писать и здесь."));
+}
+
+async function applyMode() {
+  $("#mic").classList.toggle("auto", cfg.mode === "auto");
+  if (cfg.mode === "auto") { if (await startMic()) setStatus("Слушаю всё время — начинайте с «Руслана»"); }
+  else { stopIdleMic(); setStatus(""); }
+}
+
+// ---------------------------------------------------------------- настройки
+function openSettings() {
+  $("#sKey").value = cfg.key; $("#sName").value = cfg.name; $("#sId").value = cfg.id;
+  $("#sMode").value = cfg.mode; $("#sVoice").checked = cfg.voice; $("#sVolume").value = cfg.volume;
+  if (!$("#settings").open) $("#settings").showModal();
+}
+$("#openSettings").addEventListener("click", openSettings);
+$("#settings").addEventListener("close", () => {
+  if ($("#settings").returnValue !== "ok") { if (!cfg.key) setTimeout(openSettings, 0); return; }
+  const changed = cfg.key !== $("#sKey").value || cfg.name !== $("#sName").value.trim() || cfg.id !== $("#sId").value.trim()
+    || cfg.voice !== $("#sVoice").checked;
+  cfg.key = $("#sKey").value; cfg.name = $("#sName").value.trim() || "Браузер";
+  cfg.id = $("#sId").value.trim() || cfg.id; cfg.mode = $("#sMode").value; cfg.voice = $("#sVoice").checked;
+  setVolume(+$("#sVolume").value);
+  saveCfg();
+  unlockAudio();
+  if (!ws || ws.readyState > 1) connect();
+  else if (changed) { retry = 200; ws.close(); }            // переподключится сам (onclose) с новыми настройками
+  applyMode();
+});
+$("#sVolume").addEventListener("input", e => setVolume(+e.target.value));
+
+$("#roomTitle").textContent = "· " + cfg.name;
+if (!window.isSecureContext) setStatus("Без HTTPS — только текстом (микрофон браузер не даст)");
+connect();
+if (cfg.mode === "auto") applyMode();
+</script>
+</body>
+</html>

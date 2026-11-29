@@ -51,7 +51,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 echo "==> Системные пакеты"
-PKGS="python3-venv bzip2 mpv socat alsa-utils libportaudio2 libsndfile1 pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils"
+PKGS="python3-venv bzip2 mpv socat alsa-utils libportaudio2 libsndfile1 pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils openssl"
 [ $WITH_SNAP = 1 ] && PKGS="$PKGS snapserver snapclient"
 [ $WITH_DLNA = 1 ] && PKGS="$PKGS gmediarender gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio"
 [ $WITH_BT = 1 ] && PKGS="$PKGS bluez bluez-tools libspa-0.2-bluetooth"
@@ -295,6 +295,7 @@ cat <<EOF
 Готово. Дальше:
   1. Веб-интерфейс:   http://$(hostname -I | awk '{print $1}'):8765/  (пароль — ключ клиентов ниже)
      Там: Home Assistant (адрес и токен), вход в Яндекс Музыку, комнаты, сценарии, музыка по комнатам.
+     Клиент в браузере (комната с телефона/компьютера): https://$(hostname -I | awk '{print $1}'):8766/client
   2. Клиенты ESP32 (esp32_client/README.md): сервер $(hostname -I | awk '{print $1}'), порт 8765,
      ключ: $ROOMS_TOKEN
   3. Запуск:          systemctl --user start $UNITS

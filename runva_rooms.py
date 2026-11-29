@@ -12,7 +12,9 @@
 #                             {"type":"vad","state":"start"} / {"type":"vad","state":"end","level":1234}
 #                             (прошивка «-wake»: {"type":"wake_word"} — клиент услышал «Руслана»; фраза после него —
 #                              {"type":"vad","state":"start","wake":true}: имя в её тексте уже не нужно)
-#                             {"type":"text","text":"руслана привет"}         (отладка: команда текстом)
+#                             {"type":"text","text":"руслана привет"}         (команда текстом; "wake":true — без имени)
+#                             (клиент в браузере, /client: "caps":["text"] — ему же приходят {"type":"heard","text":..}
+#                              — что распознано, и {"type":"reply","text":..} — ответ текстом, перед звуком)
 #                             {"type":"meter","level":..,"noise":..,"gain":..}  {"type":"state","gain":..,"vad":..,...}
 #                             (прошивка 2.0+: в hello есть "caps":["config","meter","agc"] и настройки микрофона;
 #                              3.1+ на S3: "aec" — эхо- и шумоподавление, в config/state ключи "aec","ns";
@@ -80,6 +82,8 @@ DEFAULT_OPTIONS = {
     "local_mic_gain_db": 0,      # усиление микрофона приставки/ноутбука, дБ (тихие встроенные микрофоны: 10–20)
     "cpu_boost": True,           # максимальная частота процессора на время распознавания и озвучки (Linux)
     "cpu_boost_hold_sec": 3,     # ...и ещё столько секунд после (фраза -> команда -> ответ без провалов)
+    "https_port": 8766,          # тот же сервер по HTTPS (свой сертификат): браузер даёт микрофон только защищённой
+                                 # странице — клиент в браузере https://<IP>:8766/client; 0 — выключено
 }
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OPTIONS_FILE = os.path.join(ROOT, "options", "rooms.json")   # все настройки Русланы — в папке options
@@ -114,6 +118,7 @@ class Room:
         self.info = {}                        # прошивка, Wi-Fi, IP — для веб-интерфейса
         self.levels = collections.deque(maxlen=20)   # уровни последних фраз
         self.caps = set()                     # возможности прошивки клиента: config, meter, agc
+        self.mute_voice = False               # клиент в браузере с выключенным голосом: ответы только текстом
         self.live_level = None                # живой уровень микрофона (индикатор веб-интерфейса)
         self.meter_enabled = False
         self.thread = threading.Thread(target=self._recognize_loop, name=f"asr-{room_id}", daemon=True)
@@ -162,6 +167,8 @@ class Room:
                 full = " ".join(p for p in parts if p)
                 parts, seg_bytes, self.wake_sent = [], 0, False
                 self._dump_segment(full)
+                if "text" in self.caps:
+                    self.send_json({"type": "heard", "text": full})   # клиент в браузере показывает, что услышано
                 if full:
                     self._phrase(full, woken)
                 woken = False
@@ -512,7 +519,7 @@ class RoomServer:
                 logger.exception(e)
             finally:
                 if kind == "cmd":
-                    if self.context_room is room and "wake" in room.caps:
+                    if self.context_room is room and ("wake" in room.caps or "text" in room.caps):
                         # диалог продолжается (игра, вопрос): клиент со словом активации иначе не услышит ответ
                         # без «Руслана» — просим его послушать следующую фразу, как только договорит
                         room.send_json({"type": "wake"})
@@ -542,6 +549,10 @@ class RoomServer:
                 logger.warning(f"{room} отключилась, ответ «{text}» не озвучен")
                 return
             core.lastSay = text
+            if "text" in room.caps:
+                room.send_json({"type": "reply", "text": text})   # клиент в браузере: ответ и текстом
+            if room.mute_voice:
+                return                                              # в браузере выключен голос — только текст
             room.play_stream(self.synth_stream(text))
 
         def routed_wav(path):
@@ -753,6 +764,7 @@ class RoomServer:
                          "client_name": client_name, "chip": hello.get("chip"), "psram": hello.get("psram"),
                          "mics": hello.get("mics")}
             room.caps = set(hello.get("caps") or [])
+            room.mute_voice = bool(hello.get("text_only"))        # клиент в браузере: ответы только текстом
             room.info["target"] = str(hello.get("target") or "")      # esp32 / esp32s3 — для обновления прошивки
             try:
                 room.server_ip = ws.local_address[0]                    # адрес сервера, который видит клиент
@@ -762,7 +774,7 @@ class RoomServer:
             if isinstance(hello.get("volume"), int):
                 room.volume = max(0, min(100, hello["volume"]))
             self.rooms[room_id] = room
-            await ws.send(json.dumps({"type": "welcome", "volume": room.volume}))
+            await ws.send(json.dumps({"type": "welcome", "volume": room.volume, "name": name}, ensure_ascii=False))
             extra = ""
             if "rssi" in hello:
                 extra = f", Wi-Fi {hello['rssi']} дБм, запуск: {hello.get('reset', '?')}, обрывов Wi-Fi: {hello.get('drops', 0)}"
@@ -787,13 +799,15 @@ class RoomServer:
                     logger.info(f"{room.name}: клиент услышал слово активации")
                 elif t == "text":
                     room.level = int(data.get("level", 1 << 30))
-                    room._phrase(str(data.get("text", "")).lower().strip())
+                    room._phrase(str(data.get("text", "")).lower().strip(), bool(data.get("wake")))
                 elif t == "meter":
                     room.live_level = int(data.get("level", 0))
                     room.info["noise"] = int(data.get("noise", 0))
                     room.info["gain"] = data.get("gain", room.info.get("gain"))
                 elif t == "state":
                     room.info.update({k: data[k] for k in MIC_KEYS if k in data})
+                    if "text_only" in data:
+                        room.mute_voice = bool(data["text_only"])
                 elif t == "ota":
                     # ход обновления прошивки: start / download (pct) / done / error (msg)
                     st = {"state": data.get("state"), "pct": int(data.get("pct") or 0),
@@ -813,14 +827,41 @@ class RoomServer:
                     del self.rooms[room.id]
                 logger.warning(f"Комната «{room.name}» отключилась")
 
+    def _ssl_context(self):
+        """Сертификат для HTTPS-порта: свой, на 10 лет (options/https.crt, .key). Браузер один раз предупредит."""
+        import ssl
+        import subprocess
+        crt, key = os.path.join(ROOT, "options", "https.crt"), os.path.join(ROOT, "options", "https.key")
+        if not (os.path.isfile(crt) and os.path.isfile(key)):
+            try:
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+                                "-subj", "/CN=ruslana", "-keyout", key, "-out", crt],
+                               check=True, capture_output=True, timeout=120)
+                os.chmod(key, 0o600)
+                logger.warning("Создан сертификат для HTTPS: options/https.crt")
+            except Exception as e:
+                logger.warning(f"HTTPS выключен: не удалось создать сертификат (нужен openssl): {e}")
+                return None
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(crt, key)
+        return ctx
+
     async def serve(self):
         from websockets.asyncio.server import serve
         self.loop = asyncio.get_running_loop()
         if self.options.get("local_room"):
             self._start_local_room(self.options["local_room"])
-        async with serve(self.handle_client, self.options["host"], self.options["port"],
-                         max_size=2 ** 20, ping_interval=20, ping_timeout=20,
-                         process_request=self.ui.process_request if self.ui else None) as srv:
+        kw = dict(max_size=2 ** 20, ping_interval=20, ping_timeout=20,
+                  process_request=self.ui.process_request if self.ui else None)
+        https = int(self.options.get("https_port") or 0)
+        ctx = self._ssl_context() if https and self.ui else None
+        if ctx is not None:
+            try:
+                await serve(self.handle_client, self.options["host"], https, ssl=ctx, **kw)
+                logger.warning(f"Клиент в браузере (с микрофоном): https://<IP приставки>:{https}/client")
+            except OSError as e:
+                logger.warning(f"HTTPS-порт {https} занят: {e}")
+        async with serve(self.handle_client, self.options["host"], self.options["port"], **kw) as srv:
             print(f"Сервер комнат Русланы слушает ws://{self.options['host']}:{self.options['port']}/")
             if self.ui:
                 asyncio.ensure_future(self.ui.ticker())
