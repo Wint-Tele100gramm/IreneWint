@@ -40,4 +40,4 @@ esac
 rm -rf "$DEST"
 mv "$SRC" "$DEST"
 du -sh "$DEST"
-echo "Готово. Перезапустите Руслану: systemctl --user restart irene"
+echo "Готово. Перезапустите Руслану: systemctl --user restart ruslana"

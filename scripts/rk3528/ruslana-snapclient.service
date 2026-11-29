@@ -1,7 +1,7 @@
 [Unit]
 Description=Snapcast client: Ruslana multiroom music on this box's speaker
-After=irene-snapserver.service pipewire.service pipewire-pulse.service
-Wants=irene-snapserver.service
+After=ruslana-snapserver.service pipewire.service pipewire-pulse.service
+Wants=ruslana-snapserver.service
 
 [Service]
 # ID "local" — комната приставки (local_room в options/rooms.json). Звук — через ALSA default (PipeWire).

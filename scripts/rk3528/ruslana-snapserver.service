@@ -4,7 +4,7 @@ After=network-online.target
 
 [Service]
 ExecStartPre=/bin/mkdir -p @RUNDIR@ @DATADIR@
-ExecStart=/usr/bin/snapserver -c %h/.config/irene/snapserver.conf
+ExecStart=/usr/bin/snapserver -c %h/.config/ruslana/snapserver.conf
 Restart=on-failure
 RestartSec=3
 

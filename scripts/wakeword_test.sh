@@ -24,5 +24,5 @@ for f in "${SRC[@]}"; do
   [ $((i % 8)) -eq 0 ] && wait
 done
 wait
-c++ -std=c++17 "${FLAGS[@]}" -I"$REPO/esp32_client/IreneClient" "$REPO/scripts/wakeword_test.cpp" "${objs[@]}" -o "$OUT"
+c++ -std=c++17 "${FLAGS[@]}" -I"$REPO/esp32_client/RuslanaClient" "$REPO/scripts/wakeword_test.cpp" "${objs[@]}" -o "$OUT"
 echo "Готово: $OUT"

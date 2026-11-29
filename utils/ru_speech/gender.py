@@ -1,4 +1,4 @@
-# Перенесено из форка Ирины от AlexeyBond (https://github.com/AlexeyBond/Irene-Voice-Assistant, MIT).
+# Перенесено из форка Irene Voice Assistant от AlexeyBond (https://github.com/AlexeyBond/Irene-Voice-Assistant, MIT).
 from typing import NamedTuple, Literal
 
 # TODO: Добавить шутку о том, что есть только два гендера.

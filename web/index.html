@@ -141,7 +141,7 @@ audio { height: 32px; max-width: 100%; }
     <details class="card" id="fwcard" style="margin-top:14px">
       <summary style="margin:0">Прошивка клиентов — обновление по Wi-Fi</summary>
       <p class="hint">В Arduino IDE: «Скетч → Экспорт скомпилированного бинарного файла», затем выберите здесь файл
-        <code>IreneClient.ino.bin</code> из папки <code>build</code> скетча (не <code>.merged.bin</code> и не <code>.bootloader.bin</code>).
+        <code>RuslanaClient.ino.bin</code> из папки <code>build</code> скетча (не <code>.merged.bin</code> и не <code>.bootloader.bin</code>).
         Прошивки для ESP32 и ESP32-S3 разные — загрузите обе, если есть оба вида клиентов. Для ESP32-S3 их ещё две:
         обычная и со словом активации (версия с «-wake», клиент сам слышит «Руслана»). «Обновить все» обновляет каждый
         клиент в пределах его прошивки, сменить одну на другую — кнопкой в карточке комнаты. Клиенту нужна прошивка 3.2+,
@@ -211,8 +211,9 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 const store = {
-  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
+  // ключи до переименования проекта (irene_*) читаются, если новых ещё нет
+  get(k) { try { return localStorage.getItem(k) ?? localStorage.getItem(k.replace(/^ruslana_/, "irene_")); } catch { return null; } },
+  set(k, v) { try { localStorage.removeItem(k.replace(/^ruslana_/, "irene_")); v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
 };
 function toast(text) {
   const t = $("#toast"); t.textContent = text; t.classList.add("show");
@@ -226,7 +227,7 @@ function fmtDur(s) {
 
 // ---------------------------------------------------------------- связь с сервером
 const BASE = location.pathname.replace(/[^/]*$/, "");   // "/" или путь ingress Home Assistant
-let ws, nextId = 1, pending = new Map(), sessionKey = store.get("irene_key"), state = { rooms: [] };
+let ws, nextId = 1, pending = new Map(), sessionKey = store.get("ruslana_key"), state = { rooms: [] };
 function connect() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + BASE + "ui");
   ws.onmessage = ev => {
@@ -253,7 +254,7 @@ async function onEvent(name, data) {
   if (name === "hello") {
     $("#conn").classList.add("on");
     if (!data.need_login) return start();
-    if (sessionKey) { try { await call("login", { key: sessionKey }); return start(); } catch { sessionKey = null; store.set("irene_key", null); } }
+    if (sessionKey) { try { await call("login", { key: sessionKey }); return start(); } catch { sessionKey = null; store.set("ruslana_key", null); } }
     $("#app").hidden = true; $("#login").hidden = false; $("#pw").focus();
   } else if (name === "rooms") { state.rooms = data; renderRooms(); renderRoomSelects(); }
   else if (name === "meter") { for (const [id, v] of Object.entries(data)) setMeter(id, ...(Array.isArray(v) ? v : [v])); }
@@ -266,7 +267,7 @@ $("#loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   try {
     const r = await call("login", { password: $("#pw").value });
-    sessionKey = r.key; store.set("irene_key", r.key); $("#loginErr").textContent = ""; start();
+    sessionKey = r.key; store.set("ruslana_key", r.key); $("#loginErr").textContent = ""; start();
   } catch (err) { $("#loginErr").textContent = err.message; }
 });
 
@@ -277,7 +278,7 @@ async function start() {
   Object.assign(state, s);
   renderRooms(); renderRoomSelects(); renderPhrases(); renderLog(); renderSys(s.system); showRestart(s.restart_needed); renderMusic(); loadFw();
   if (!started) { started = true; setInterval(async () => { try { renderSys(await call("system")); } catch {} }, 15000); }
-  const tab = store.get("irene_tab"); if (tab) openTab(tab);
+  const tab = store.get("ruslana_tab"); if (tab) openTab(tab);
 }
 
 // ---------------------------------------------------------------- вкладки
@@ -285,7 +286,7 @@ function openTab(name) {
   if (!$("#tab-" + name)) return;
   for (const b of $("#nav").children) b.classList.toggle("active", b.dataset.tab === name);
   for (const s of document.querySelectorAll("section.tab")) s.classList.toggle("active", s.id === "tab-" + name);
-  store.set("irene_tab", name);
+  store.set("ruslana_tab", name);
   if (name === "settings") loadSettings();
   if (name === "scenes") loadScenes();
   if (name === "log") loadDumps();
@@ -566,12 +567,12 @@ function renderRoomSelects() {
     const cur = sel.value;
     sel.replaceChildren(el("option", { value: "" }, "Приставка"));
     for (const r of state.rooms.filter(r => r.connected && !r.local)) sel.append(el("option", { value: r.id }, r.name));
-    sel.value = [...sel.options].some(o => o.value === cur) ? cur : (store.get("irene_room") || "");
+    sel.value = [...sel.options].some(o => o.value === cur) ? cur : (store.get("ruslana_room") || "");
     if (sel.value === undefined || sel.selectedIndex < 0) sel.value = "";
   }
 }
 $("#cmdRoom").dataset.rooms = "1";
-$("#cmdRoom").addEventListener("change", e => store.set("irene_room", e.target.value));
+$("#cmdRoom").addEventListener("change", e => store.set("ruslana_room", e.target.value));
 
 // ---------------------------------------------------------------- команды и фразы
 $("#cmdForm").addEventListener("submit", async e => {
@@ -662,8 +663,8 @@ async function loadSettings() {
         el("option", { value: "music" }, "Права: только Музыка"),
         el("option", { value: "music_login" }, "Права: Музыка + имя аккаунта"),
         el("option", { value: "all" }, "Права: все права приложения"));
-      mode.value = store.get("irene_ymode") || "music";
-      mode.addEventListener("change", () => store.set("irene_ymode", mode.value));
+      mode.value = store.get("ruslana_ymode") || "music";
+      mode.addEventListener("change", () => store.set("ruslana_ymode", mode.value));
       actions.prepend(el("div", { style: "display:flex;flex-direction:column;gap:8px;flex:1 1 100%" },
         el("div", { class: "row", style: "margin:0" }, mode, el("button", { class: "btn", onclick: yandexLogin }, "Войти в Яндекс")),
         el("span", { id: "yandexBox", class: "hint" },

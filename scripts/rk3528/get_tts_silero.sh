@@ -52,7 +52,7 @@ fi
 du -sh "$DIR/$MODEL.pt"
 
 if [ "${1:-}" != "--no-bench" ]; then
-  echo "==> Проверка скорости (Руслану на время проверки лучше остановить: systemctl --user stop irene)"
+  echo "==> Проверка скорости (Руслану на время проверки лучше остановить: systemctl --user stop ruslana)"
   "$PY" "$REPO/scripts/tts_bench.py" || echo "!! Проверка не прошла — пришлите вывод выше"
   echo "Послушать образец: aplay $REPO/temp/tts_bench_silero_*.wav"
 fi

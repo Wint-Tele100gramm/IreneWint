@@ -75,7 +75,7 @@ static const int PREROLL_FRAMES = VAD_PREROLL_MS / 20;
 #else
   #define FW_BUILD FW_VERSION
 #endif
-const char FW_TAG[] __attribute__((used)) = "IRENE_FW:" FW_BUILD ":" FW_TARGET ":";
+const char FW_TAG[] __attribute__((used)) = "RUSLANA_FW:" FW_BUILD ":" FW_TARGET ":";
 
 static const int AMP_CH = AMP_STEREO ? 2 : 1;       // каналов в очереди музыки (на выход всегда L и R)
 static const int BLOCK = AMP_RATE >= 44100 ? 512 : 256;   // блок воспроизведения = один буфер DMA (11,6 мс)
@@ -202,8 +202,12 @@ String defaultRoomId() {
   return String(buf);
 }
 
-void loadSettings() {
-  prefs.begin("irene", true);
+// Настройки во флеше (NVS). До версии 3.7 они лежали под старым именем проекта — переносим один раз.
+#define PREFS_NS "ruslana"
+#define PREFS_OLD_NS "irene"
+
+void readSettings(const char* ns) {
+  prefs.begin(ns, true);
   cfg.server = prefs.getString("server", DEFAULT_SERVER);
   cfg.port = prefs.getUShort("port", DEFAULT_PORT);
   cfg.roomId = prefs.getString("room", defaultRoomId());
@@ -221,11 +225,35 @@ void loadSettings() {
   cfg.wake = prefs.getBool("wake", DEFAULT_WAKE);
   cfg.wakeCut = prefs.getInt("wakecut", 0);
   prefs.end();
+}
+
+void saveSettings();
+void saveVolume();
+
+void loadSettings() {
+  prefs.begin(PREFS_NS, true);
+  bool have = prefs.isKey("room");
+  prefs.end();
+  bool migrate = false;
+  if (!have) {
+    prefs.begin(PREFS_OLD_NS, true);
+    migrate = prefs.isKey("room");
+    prefs.end();
+  }
+  readSettings(migrate ? PREFS_OLD_NS : PREFS_NS);
   setGain(cfg.micGainDb);
+  if (migrate) {
+    saveSettings();
+    saveVolume();
+    prefs.begin(PREFS_OLD_NS, false);
+    prefs.clear();
+    prefs.end();
+    Serial.println("Настройки перенесены из прежней прошивки");
+  }
 }
 
 void saveSettings() {
-  prefs.begin("irene", false);
+  prefs.begin(PREFS_NS, false);
   prefs.putString("server", cfg.server);
   prefs.putUShort("port", cfg.port);
   prefs.putString("room", cfg.roomId);
@@ -246,7 +274,7 @@ void saveSettings() {
 }
 
 void saveVolume() {
-  prefs.begin("irene", false);
+  prefs.begin(PREFS_NS, false);
   prefs.putUChar("volume", (uint8_t)volumePct);
   prefs.end();
 }
@@ -400,7 +428,7 @@ void checkResetButton() {
     if (millis() - pressedAt > 5000) {
       Serial.println("Сброс настроек");
       for (int i = 0; i < 6; i++) { led(i % 2); delay(150); }
-      prefs.begin("irene", false);
+      prefs.begin(PREFS_NS, false);
       prefs.clear();
       prefs.end();
       WiFiManager wm;
@@ -667,7 +695,7 @@ void onSnapMessage(const snap::Header& h, const uint8_t* p, uint32_t len) {
 void snapSendHello() {
   JsonDocument doc;
   doc["Arch"] = "xtensa";
-  doc["ClientName"] = "IreneClient";
+  doc["ClientName"] = "RuslanaClient";
   doc["HostName"] = cfg.roomName;
   doc["ID"] = cfg.roomId;                  // ID комнаты: по нему Руслана узнаёт, где играет музыка
   doc["Instance"] = 1;
@@ -1398,7 +1426,7 @@ void setup() {
   loadSettings();
   setupWifi();
 
-  String host = "irene-" + cfg.roomId;
+  String host = "ruslana-" + cfg.roomId;
   MDNS.begin(host.c_str());
   ArduinoOTA.setHostname(host.c_str());
   if (cfg.token.length()) ArduinoOTA.setPassword(cfg.token.c_str());
@@ -1425,7 +1453,7 @@ void setup() {
 #if MIC_COUNT >= 2
   {
     // защита: если запуск решётки однажды уронил клиента, больше не пробуем (пока не прошьют заново)
-    prefs.begin("irene", false);
+    prefs.begin(PREFS_NS, false);
     if (prefs.getString("afe_fw", "") != FW_BUILD) {     // новая прошивка — пробуем снова
       prefs.putString("afe_fw", FW_BUILD);
       prefs.putBool("afe_try", false);
@@ -1435,7 +1463,7 @@ void setup() {
       prefs.putBool("afe_try", true);
       prefs.end();
       bool ok = micproc::initDual(cfg.aec, cfg.ns);
-      prefs.begin("irene", false);
+      prefs.begin(PREFS_NS, false);
       prefs.putBool("afe_try", false);
       Serial.println(ok ? "Решётка из двух микрофонов готова (ESP-SR AFE)" : "!! Решётка не запустилась — один микрофон");
     } else if (crashed) {

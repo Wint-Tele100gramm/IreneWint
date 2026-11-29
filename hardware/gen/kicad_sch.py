@@ -68,7 +68,7 @@ def lib_symbol(name, s):
                     f"(name {q(pname)} {F}) (number {q(num)} {F}))")
     x1, y1, x2, y2 = s["box"]
     flags = "(pin_numbers hide) (pin_names (offset 0) hide)" if two_pin else "(pin_names (offset 0.762))"
-    return (f'(symbol "irene:{name}" {flags} (in_bom yes) (on_board yes)\n'
+    return (f'(symbol "ruslana:{name}" {flags} (in_bom yes) (on_board yes)\n'
             f'  (property "Reference" "{ "U" if s.get("ic") else "X"}" (id 0) (at {n(x1)} {n(-y1 + 1.5)} 0) {F})\n'
             f'  (property "Value" {q(name)} (id 1) (at {n(x1)} {n(-y2 - 1.5)} 0) {F})\n'
             f'  (property "Footprint" "" (id 2) (at 0 0 0) {FH})\n'
@@ -81,7 +81,7 @@ def power_symbol(net, flag=False):
     if flag:
         body = ("(polyline (pts (xy 0 0) (xy 0 1.27) (xy -1.016 1.905) (xy 0 2.54) (xy 1.016 1.905) (xy 0 1.27)) "
                 f"{STROKE} (fill (type none)))")
-        return (f'(symbol "irene:PWR_FLAG" (power) (pin_numbers hide) (pin_names (offset 0) hide) (in_bom yes) (on_board yes)\n'
+        return (f'(symbol "ruslana:PWR_FLAG" (power) (pin_numbers hide) (pin_names (offset 0) hide) (in_bom yes) (on_board yes)\n'
                 f'  (property "Reference" "#FLG" (id 0) (at 0 1.905 0) {FH})\n'
                 f'  (property "Value" "PWR_FLAG" (id 1) (at 0 3.81 0) {F})\n'
                 f'  (property "Footprint" "" (id 2) (at 0 0 0) {FH})\n  (property "Datasheet" "~" (id 3) (at 0 0 0) {FH})\n'
@@ -97,7 +97,7 @@ def power_symbol(net, flag=False):
                 f"(polyline (pts (xy 0 0) (xy 0 2.54)) {STROKE} (fill (type none)))")
         val = "(at 0 3.556 0)"
         pin = f'(pin power_in line (at 0 0 90) (length 0) hide (name {q(net)} {F}) (number "1" {F}))'
-    return (f'(symbol "irene:{net}" (power) (pin_names (offset 0)) (in_bom yes) (on_board yes)\n'
+    return (f'(symbol "ruslana:{net}" (power) (pin_names (offset 0)) (in_bom yes) (on_board yes)\n'
             f'  (property "Reference" "#PWR" (id 0) (at 0 0 0) {FH})\n'
             f'  (property "Value" {q(net)} (id 1) {val} {F})\n'
             f'  (property "Footprint" "" (id 2) (at 0 0 0) {FH})\n  (property "Datasheet" "" (id 3) (at 0 0 0) {FH})\n'
@@ -114,7 +114,7 @@ def write(path):
         lib = "PWR_FLAG" if flag else net
         u = uid("pwr", ref)
         val = "PWR_FLAG" if flag else net
-        items.append(f'(symbol (lib_id "irene:{lib}") (at {n(x)} {n(y)} {rot}) (unit 1) (in_bom yes) (on_board yes)\n'
+        items.append(f'(symbol (lib_id "ruslana:{lib}") (at {n(x)} {n(y)} {rot}) (unit 1) (in_bom yes) (on_board yes)\n'
                      f'  (uuid {u})\n'
                      f'  (property "Reference" {q(ref)} (id 0) (at {n(x)} {n(y)} 0) {FH})\n'
                      f'  (property "Value" {q(val)} (id 1) (at {n(x)} {n(y - 3.5 if net != G else y + 4)} 0) {F})\n'
@@ -141,7 +141,7 @@ def write(path):
             rpos, vpos = ((ox + 2.6, oy - 1.0), (ox + 2.6, oy + 1.3)) if rot % 180 == 0 else ((ox - 2, oy - 3.2), (ox - 2, oy + 3.6))
             just = " (justify left)"
         pin_uuids = " ".join(f'(pin {q(num)} (uuid {uid("pin", ref, num)}))' for num in s["pins"])
-        items.append(f'(symbol (lib_id "irene:{name}") (at {n(ox)} {n(oy)} {rot}) (unit 1) (in_bom yes) (on_board yes)\n'
+        items.append(f'(symbol (lib_id "ruslana:{name}") (at {n(ox)} {n(oy)} {rot}) (unit 1) (in_bom yes) (on_board yes)\n'
                      f'  (uuid {u})\n'
                      f'  (property "Reference" {q(ref)} (id 0) (at {n(rpos[0])} {n(rpos[1])} 0) (effects (font (size 1.27 1.27)){just}))\n'
                      f'  (property "Value" {q(value)} (id 1) (at {n(vpos[0])} {n(vpos[1])} 0) (effects (font (size 1.27 1.27)){just}))\n'
@@ -197,7 +197,7 @@ def write(path):
         items.append(f'(text {q(t)} (at {x} {y} 0) (effects (font (size 1.6 1.6)) (justify left bottom)) (uuid {uid("note", t)}))')
     root = uid("sheet")
     out = [f'(kicad_sch (version 20211123) (generator eeschema)\n\n  (uuid {root})\n\n  (paper "A3")\n',
-           '  (title_block (title "Irene client") (rev "2") (company "IreneWint") '
+           '  (title_block (title "Ruslana client") (rev "2") (company "Ruslana") '
            '(comment 1 "ESP32-S3 + PCM5102A + PAM8403 + 2x INMP441"))\n',
            "  (lib_symbols\n" + "\n".join(libs.values()) + "\n  )\n"]
     out += [it + "\n" for it in items]

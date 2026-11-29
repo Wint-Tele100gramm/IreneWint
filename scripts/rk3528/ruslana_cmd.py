@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Текстовая команда Руслане — для проверки без микрофона и клиентов ESP32.
 
-    .venv/bin/python scripts/rk3528/irene_cmd.py "включи свет на кухне"
-    .venv/bin/python scripts/rk3528/irene_cmd.py --room Кухня "включи свет"     # как будто сказали на кухне
-    .venv/bin/python scripts/rk3528/irene_cmd.py --mute "какие комнаты подключены"  # ответ только текстом в логе
+    .venv/bin/python scripts/rk3528/ruslana_cmd.py "включи свет на кухне"
+    .venv/bin/python scripts/rk3528/ruslana_cmd.py --room Кухня "включи свет"     # как будто сказали на кухне
+    .venv/bin/python scripts/rk3528/ruslana_cmd.py --mute "какие комнаты подключены"  # ответ только текстом в логе
 
 Имя помощника (первое из настроек, обычно «руслана») в начале добавляется само. Ответ играет через динамик приставки (paplay).
 """
@@ -67,7 +67,7 @@ async def main():
                 elif t == "idle":
                     break
         except asyncio.TimeoutError:
-            sys.exit("Руслана не ответила за 60 секунд — смотрите journalctl --user-unit irene -f")
+            sys.exit("Руслана не ответила за 60 секунд — смотрите journalctl --user-unit ruslana -f")
     print("Готово")
 
 

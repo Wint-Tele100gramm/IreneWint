@@ -1,5 +1,5 @@
 # Минимальный клиент mpv через JSON IPC, без сторонних зависимостей.
-# Linux: unix-сокет. Windows: именованный канал \\.\pipe\irene-mpv — в синхронном режиме Windows не даёт
+# Linux: unix-сокет. Windows: именованный канал \\.\pipe\ruslana-mpv — в синхронном режиме Windows не даёт
 # одновременно читать и писать, поэтому там всё делается под одной блокировкой, а события mpv
 # (конец трека) забираются опросом раз в полсекунды.
 # mpv запускается в режиме --idle при первой команде; на одной линии — всегда ровно один процесс mpv.
@@ -19,7 +19,7 @@ IS_WIN = os.name == "nt"
 
 class MpvPlayer:
     def __init__(self, socket_path=None, extra_args=None, on_event=None):
-        self.socket_path = socket_path or (r"\\.\pipe\irene-mpv" if IS_WIN else "/tmp/irene-mpv.sock")
+        self.socket_path = socket_path or (r"\\.\pipe\ruslana-mpv" if IS_WIN else "/tmp/ruslana-mpv.sock")
         self.extra_args = extra_args or []
         self.on_event = on_event
         self._proc = None

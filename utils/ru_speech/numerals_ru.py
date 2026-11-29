@@ -1,4 +1,4 @@
-# Перенесено из форка Ирины от AlexeyBond (https://github.com/AlexeyBond/Irene-Voice-Assistant, MIT).
+# Перенесено из форка Irene Voice Assistant от AlexeyBond (https://github.com/AlexeyBond/Irene-Voice-Assistant, MIT).
 from typing import NamedTuple, Optional
 
 from utils.ru_speech.gender import FEMALE, MALE, NEUTER, GenderCode

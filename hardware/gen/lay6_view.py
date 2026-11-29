@@ -2,7 +2,7 @@
 """Картинка файла Sprint Layout 6 так, как его поймёт Sprint Layout (по разбору формата из KiCad):
 медь сверху/снизу с имитацией массива (заливки земли с зазорами объектов), шелкография, контур.
 
-    python3 lay6_view.py ../irene-client/irene-client.lay6 out-top.png out-bottom.png
+    python3 lay6_view.py ../ruslana-client/ruslana-client.lay6 out-top.png out-bottom.png
 """
 
 import sys

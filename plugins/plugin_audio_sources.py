@@ -24,7 +24,7 @@ modname = os.path.basename(__file__)[:-3]
 logger = logging.getLogger(__name__)
 
 PHONE = "phone"              # поток snapserver
-SINK = "irene_phone"         # выход PipeWire, который пишет в его fifo
+SINK = "ruslana_phone"         # выход PipeWire, который пишет в его fifo
 IDLE_OFF_SEC = 20            # телефон молчит столько секунд — комнаты линии выключаются
 
 _line = None                 # PhoneLine

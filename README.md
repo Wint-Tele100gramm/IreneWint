@@ -16,7 +16,7 @@
 | Веб-интерфейс | `web_ui.py`, `web/index.html` | Комнаты, команды, сценарии, настройки, журнал — `http://<IP сервера>:8765/` |
 | Ядро | `vacore.py`, `jaa.py` | Плагины, команды, диалоги, таймеры, озвучка |
 | Клиент комнаты | `esp32_client/` | Прошивка ESP32 / ESP32-S3 (Arduino IDE, PlatformIO): обычная или со словом активации «Руслана» на самом клиенте (S3) |
-| Плата клиента | `hardware/irene-client/` | Проект KiCad, Gerber, схема и перечень элементов: ESP32-S3 + PCM5102A + PAM8403 + 2 микрофона на одной плате 68×58 мм, детали с одной стороны |
+| Плата клиента | `hardware/ruslana-client/` | Проект KiCad, Gerber, схема и перечень элементов: ESP32-S3 + PCM5102A + PAM8403 + 2 микрофона на одной плате 68×58 мм, детали с одной стороны |
 | Мультирум | `utils/multiroom.py`, `scripts/rk3528/snapserver.conf` | Snapcast: три линии музыки, какая комната что слушает |
 | Интернет-радио | `plugins/plugin_radio.py` | Радио Рекорд и Зайцев FM с жанрами, популярные станции, каталог radio-browser.info (выключается) |
 | Установка | `scripts/rk3528/install.sh`, `install_windows.bat`, `ruslana/` | Приставка / Windows / дополнение Home Assistant OS |
@@ -49,8 +49,8 @@
 
 **Приставка (Armbian/Debian, aarch64):**
 ```bash
-git clone -b rk3528 https://github.com/Wint-Tele100gramm/IreneWint.git ~/irene
-cd ~/irene
+git clone -b rk3528 https://github.com/Wint-Tele100gramm/IreneWint.git ~/ruslana
+cd ~/ruslana
 bash scripts/rk3528/install.sh     # Python берётся системный (3.10+) или PYTHON=/путь/к/python3
 ```
 Параметры: `--no-bt`, `--no-dlna`, `--no-multiroom`, `--aec` (эхоподавление), `--lite` / `--full`.
@@ -77,7 +77,7 @@ Python должен быть собран с `ssl`, `ctypes`, `sqlite3` — ск
 - **Комнаты** — клиенты на связи, прошивка, Wi-Fi, обрывы, причина перезагрузки; назначение комнаты (зоны Home Assistant
   из списка), громкость голоса, уровни речи; у микрофона самого сервера — усиление и живой индикатор.
   Сверху — что играет на линиях музыки; в карточке комнаты — какую линию она слушает и громкость музыки.
-  Внизу — «Прошивка клиентов»: загрузить `IreneClient.ino.bin` и обновить клиенты по Wi-Fi (с откатом, если не заработает).
+  Внизу — «Прошивка клиентов»: загрузить `RuslanaClient.ino.bin` и обновить клиенты по Wi-Fi (с откатом, если не заработает).
 - **Команды** — команда текстом в любой комнате, последние услышанные фразы, список команд.
 - **Сценарии** — редактор сценариев и своих фраз, работает сразу.
 - **Настройки** — имена помощника, голос («Послушать»), Home Assistant, вход в Яндекс Музыку по коду
@@ -173,7 +173,7 @@ Snapcast (ставит `install.sh`) держит **три независимы�
 
 После обновления с прошивки 3.0: `git pull && bash scripts/rk3528/install.sh` (новый `snapserver.conf`) и прошивка 3.1
 во всех клиентах — старая стерео-поток не играет. Если в комнатах прерывается музыка, в
-`~/.config/irene/snapserver.conf` увеличьте `buffer` до 1000.
+`~/.config/ruslana/snapserver.conf` увеличьте `buffer` до 1000.
 
 | Сказать | Что будет |
 |---|---|
@@ -321,7 +321,7 @@ Snapcast (ставит `install.sh`) держит **три независимы�
   Память — 450–650 МБ; на 1 ГБ работает со сжатой подкачкой zram. Лицензия моделей — CC BY-NC 4.0 (для дома можно).
 - Частота процессора: пока клиент передаёт фразу и пока синтезируется ответ, регулятор частоты переключается
   на `performance` (ядра сразу на максимуме), через 3 с после речи возвращается прежний (ondemand / schedutil).
-  Права на это даёт `install.sh` (`/etc/tmpfiles.d/irene-cpufreq.conf`). Выключить или изменить задержку —
+  Права на это даёт `install.sh` (`/etc/tmpfiles.d/ruslana-cpufreq.conf`). Выключить или изменить задержку —
   «Настройки» → «Сервер и клиенты». Проверить: `watch -n0.5 cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor`.
 - Кэш ответов (`tts_cache/`) чистится раз в 6 часов: не больше 300 МБ и без фраз, не звучавших 90 дней.
 - Запись фраз для отладки: «Записывать фразы в WAV» в настройках — слушать на вкладке «Журнал».
@@ -344,8 +344,8 @@ PipeWire + snapserver + snapclient ~60 МБ.
 ## Управление
 
 ```bash
-systemctl --user restart irene          # перезапуск (или кнопкой в веб-интерфейсе)
-journalctl --user-unit irene -f         # логи
-systemctl --user status irene-snapserver irene-snapclient   # мультирум
-.venv/bin/python scripts/rk3528/irene_cmd.py "руслана который час"   # команда текстом из консоли
+systemctl --user restart ruslana          # перезапуск (или кнопкой в веб-интерфейсе)
+journalctl --user-unit ruslana -f         # логи
+systemctl --user status ruslana-snapserver ruslana-snapclient   # мультирум
+.venv/bin/python scripts/rk3528/ruslana_cmd.py "руслана который час"   # команда текстом из консоли
 ```

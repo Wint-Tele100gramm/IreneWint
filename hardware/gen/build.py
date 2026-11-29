@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Сборка производственных файлов платы клиента Русланы.
 
-    IRENE_PCB_EXT=<папка с kiutils, kicad-footprints, kicad-libraries, freerouting.jar> python3 build.py [--route]
+    RUSLANA_PCB_EXT=<папка с kiutils, kicad-footprints, kicad-libraries, freerouting.jar> python3 build.py [--route]
 
 --route — заново развести плату Freerouting (иначе берётся сохранённая разводка routed.ses).
-Результат — в ../irene-client: проект KiCad (kicad/), Gerber (zip), перечень, файл расстановки, картинки, схема.
+Результат — в ../ruslana-client: проект KiCad (kicad/), Gerber (zip), перечень, файл расстановки, картинки, схема.
 """
 
 import csv
@@ -28,8 +28,8 @@ import widen  # noqa: E402
 import route  # noqa: E402
 from placement import W, H, SILK_TEXT, PIN_LABELS  # noqa: E402
 
-OUT = os.path.join(os.path.dirname(HERE), "irene-client")
-NAME = "irene-client"
+OUT = os.path.join(os.path.dirname(HERE), "ruslana-client")
+NAME = "ruslana-client"
 SES = os.path.join(HERE, "routed.ses")
 
 

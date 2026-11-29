@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Картинка расстановки для проверки: курсы деталей, площадки, «резинки» связей (кроме земли), перекрытия.
 
-    IRENE_PCB_EXT=... python3 plan.py out.png
+    RUSLANA_PCB_EXT=... python3 plan.py out.png
 """
 
 import math

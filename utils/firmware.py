@@ -1,8 +1,8 @@
 # Прошивки клиентов ESP32 для обновления по воздуху через сервер Русланы.
 #
-# Файл .bin — то, что даёт Arduino IDE: «Скетч → Экспорт скомпилированного бинарного файла» (IreneClient.ino.bin,
+# Файл .bin — то, что даёт Arduino IDE: «Скетч → Экспорт скомпилированного бинарного файла» (RuslanaClient.ino.bin,
 # без bootloader и merged). По заголовку образа определяется чип (ESP32 или ESP32-S3), по метке
-# "IRENE_FW:<версия>:<чип>:" в теле — версия прошивки Русланы. Чужие прошивки и прошивки для другого чипа не принимаются.
+# "RUSLANA_FW:<версия>:<чип>:" (до 3.7 — "IRENE_FW:...") в теле — версия прошивки Русланы. Чужие прошивки и прошивки для другого чипа не принимаются.
 #
 # Прошивок для ESP32-S3 две: обычная (3.6) и со словом активации на клиенте (3.6-wake). Это разные «варианты»:
 # «Обновить все» даёт каждому клиенту свежую прошивку его варианта; сменить вариант — «Обновить» в карточке комнаты.
@@ -66,10 +66,10 @@ def inspect(data: bytes) -> dict:
     if not img_len or img_len > len(data):
         raise FirmwareError("Файл повреждён или обрезан")
     if len(data) - img_len > 4096:
-        raise FirmwareError("Это объединённый файл (.merged.bin) — нужен IreneClient.ino.bin без «merged» и «bootloader»")
+        raise FirmwareError("Это объединённый файл (.merged.bin) — нужен RuslanaClient.ino.bin без «merged» и «bootloader»")
     if len(data) > MAX_SIZE:
         raise FirmwareError("Файл слишком большой для прошивки клиента")
-    m = re.search(rb"IRENE_FW:([0-9][0-9A-Za-z.\-]{0,15}):([a-z0-9]{3,10}):", data)
+    m = re.search(rb"(?:RUSLANA|IRENE)_FW:([0-9][0-9A-Za-z.\-]{0,15}):([a-z0-9]{3,10}):", data)
     if not m:
         raise FirmwareError("В файле нет метки прошивки Русланы — это другая прошивка или версия старше 3.2")
     version, tag_chip = m.group(1).decode(), m.group(2).decode()
@@ -82,7 +82,7 @@ def save(data: bytes, original_name: str = "") -> dict:
     info = inspect(data)
     os.makedirs(FW_DIR, exist_ok=True)
     info["variant"] = variant(info["version"])
-    name = f"irene-{info['chip']}-{info['version']}-{time.strftime('%Y%m%d-%H%M%S')}.bin"
+    name = f"ruslana-{info['chip']}-{info['version']}-{time.strftime('%Y%m%d-%H%M%S')}.bin"
     with open(os.path.join(FW_DIR, name), "wb") as f:
         f.write(data)
     info.update({"file": name, "uploaded": time.time(), "original": os.path.basename(original_name or "")})

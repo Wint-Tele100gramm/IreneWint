@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Модель слова активации (microWakeWord) -> esp32_client/IreneClient/wake_model.h для прошивки с WAKE_WORD 1.
+"""Модель слова активации (microWakeWord) -> esp32_client/RuslanaClient/wake_model.h для прошивки с WAKE_WORD 1.
 
     python3 scripts/wakeword_header.py esp32_client/wakeword/ruslana.json
 
@@ -13,7 +13,7 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_OUT = os.path.join(ROOT, "esp32_client", "IreneClient", "wake_model.h")
+DEFAULT_OUT = os.path.join(ROOT, "esp32_client", "RuslanaClient", "wake_model.h")
 
 
 def main():

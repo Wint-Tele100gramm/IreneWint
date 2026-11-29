@@ -1,6 +1,6 @@
 [Unit]
 Description=Ruslana voice assistant
-After=pipewire.service pipewire-pulse.service wireplumber.service irene-snapserver.service
+After=pipewire.service pipewire-pulse.service wireplumber.service ruslana-snapserver.service
 Wants=pipewire-pulse.service
 
 [Service]

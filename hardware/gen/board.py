@@ -11,7 +11,7 @@ sys.path.insert(0, HERE)
 from design import PARTS, FP  # noqa: E402
 from placement import PCB_POS  # noqa: E402
 
-EXT = os.environ.get("IRENE_PCB_EXT", "")
+EXT = os.environ.get("RUSLANA_PCB_EXT") or os.environ.get("IRENE_PCB_EXT", "")   # старое имя тоже понимаем
 sys.path.insert(0, os.path.join(EXT, "kiutils", "src"))
 from kiutils.footprint import Footprint  # noqa: E402
 

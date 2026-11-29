@@ -1,4 +1,4 @@
-# Перенесено из форка Ирины от AlexeyBond (https://github.com/AlexeyBond/Irene-Voice-Assistant, MIT).
+# Перенесено из форка Irene Voice Assistant от AlexeyBond (https://github.com/AlexeyBond/Irene-Voice-Assistant, MIT).
 from datetime import time
 from typing import NamedTuple, Optional, Collection, Callable
 

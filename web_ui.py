@@ -153,7 +153,7 @@ SETTINGS = [
          "help": "Если фразу услышали несколько клиентов — ответит тот, где громче"},
         {"key": "log_heard", "label": "Писать в журнал все услышанные фразы", "type": "bool", "live": True},
         {"key": "dump_audio", "label": "Записывать фразы в WAV (папка)", "type": "text", "live": True,
-         "help": "Например /tmp/irene-dump; пусто — не записывать. Записи слушаются на вкладке «Журнал»"},
+         "help": "Например /tmp/ruslana-dump; пусто — не записывать. Записи слушаются на вкладке «Журнал»"},
         {"key": "cpu_boost", "label": "Максимальная частота процессора на время речи", "type": "bool", "live": True,
          "help": "Пока клиент передаёт фразу и пока Руслана синтезирует ответ — регулятор performance, потом обычный"},
         {"key": "cpu_boost_hold_sec", "label": "Держать максимальную частоту после речи, с", "type": "number",
@@ -583,7 +583,7 @@ class WebUI:
                 skipped.append(f"{r.name}: прошивка {r.info.get('fw')} не умеет обновляться через сервер — "
                                "один раз обновите из Arduino IDE")
                 continue
-            host = getattr(r, "server_ip", "") or "irene.local"
+            host = getattr(r, "server_ip", "") or "ruslana.local"
             url = f"http://{host}:{port}/fw/{info['file']}?key={key}"
             r.send_json({"type": "ota", "url": url, "md5": info["md5"], "size": info["size"],
                          "version": info["version"]})

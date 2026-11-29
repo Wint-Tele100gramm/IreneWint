@@ -6,7 +6,7 @@
 # Через hold секунд после последней активности возвращается прежний регулятор.
 #
 # Писать в /sys/.../scaling_governor может только root; install.sh разрешает это пользователю Русланы
-# правилом /etc/tmpfiles.d/irene-cpufreq.conf (применяется при каждой загрузке).
+# правилом /etc/tmpfiles.d/ruslana-cpufreq.conf (применяется при каждой загрузке).
 
 import atexit
 import glob
@@ -57,8 +57,8 @@ class CpuBoost:
             if not os.access(f, os.W_OK):
                 logger.warning("Ускорение процессора: нет прав менять частоту. Повторите install.sh или выполните:\n"
                                "  echo 'z /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 0664 root "
-                               f"{_group()} -' | sudo tee /etc/tmpfiles.d/irene-cpufreq.conf && "
-                               "sudo systemd-tmpfiles --create /etc/tmpfiles.d/irene-cpufreq.conf")
+                               f"{_group()} -' | sudo tee /etc/tmpfiles.d/ruslana-cpufreq.conf && "
+                               "sudo systemd-tmpfiles --create /etc/tmpfiles.d/ruslana-cpufreq.conf")
                 return False
         self._write_all(self.saved)     # если остался performance от упавшего процесса — вернуть
         logger.info(f"Ускорение процессора на время речи: {', '.join(sorted(set(self.saved.values())))} -> "

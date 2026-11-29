@@ -8,7 +8,7 @@
 
 1. **Python 3.12, 64-bit** — https://www.python.org/downloads/windows/ («Windows installer (64-bit)»).
    При установке отметьте **Add python.exe to PATH**.
-2. **Код Ирины**: https://github.com/Wint-Tele100gramm/IreneWint → переключите ветку на `rk3528` →
+2. **Код Русланы**: https://github.com/Wint-Tele100gramm/IreneWint → переключите ветку на `rk3528` →
    Code → Download ZIP, распакуйте, например, в `C:\Ruslana` (или `git clone -b rk3528 ...`).
 3. Запустите **install_windows.bat** (двойной щелчок). Он поставит пакеты, поставит PyTorch для голоса (~200 МБ), скачает модели (~165 МБ) и спросит:
    - **ключ клиентов** — если помните ключ с приставки (`token` из `options/rooms.json`), вставьте его:

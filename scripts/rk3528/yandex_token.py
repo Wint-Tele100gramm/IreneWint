@@ -49,7 +49,7 @@ def main():
     except OSError:
         pass
     print("Готово, токен сохранён в", OPTIONS)
-    print("Перезапустите Руслану: systemctl --user restart irene")
+    print("Перезапустите Руслану: systemctl --user restart ruslana")
 
 
 if __name__ == "__main__":

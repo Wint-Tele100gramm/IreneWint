@@ -225,7 +225,7 @@ class Player:
                     "--volume=100", "--audio-buffer=0.05"]
         else:
             args = ["--volume=%d" % _options.get("volume", 60)] + list(_options.get("mpv_args", []))
-        sock = (r"\\.\pipe\irene-mpv-" if IS_WIN else "/tmp/irene-mpv-") + stream + ("" if IS_WIN else ".sock")
+        sock = (r"\\.\pipe\ruslana-mpv-" if IS_WIN else "/tmp/ruslana-mpv-") + stream + ("" if IS_WIN else ".sock")
         self.mpv = MpvPlayer(socket_path=sock, extra_args=args, on_event=self._on_mpv_event)
         self.lock = threading.RLock()
         self.queue = []          # список Track
@@ -393,7 +393,7 @@ class Player:
             return
         self.batch_id = res.batch_id
         if first:
-            _bg(_api().rotor_station_feedback_radio_started, self.station, "irene", res.batch_id)
+            _bg(_api().rotor_station_feedback_radio_started, self.station, "ruslana", res.batch_id)
         known = {t.id for t in self.queue}
         for seq in res.sequence:
             if seq.track and seq.track.id not in known:

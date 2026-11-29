@@ -152,8 +152,8 @@ rm -f "$REPO/options/plugin_tts_vosk.json"
 echo "==> Разрешение Руслане включать максимальную частоту процессора на время речи"
 if ls /sys/devices/system/cpu/cpufreq/policy*/scaling_governor >/dev/null 2>&1; then
   echo "z /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 0664 root $(id -gn) -" \
-    | sudo tee /etc/tmpfiles.d/irene-cpufreq.conf >/dev/null
-  sudo systemd-tmpfiles --create /etc/tmpfiles.d/irene-cpufreq.conf || true
+    | sudo tee /etc/tmpfiles.d/ruslana-cpufreq.conf >/dev/null
+  sudo systemd-tmpfiles --create /etc/tmpfiles.d/ruslana-cpufreq.conf || true
 else
   echo "   регулятора частоты (cpufreq) нет — пропускаю"
 fi
@@ -173,7 +173,7 @@ if [ $LITE = 1 ]; then
   # Свой маленький сервис вместо zram-tools: тот берёт только /dev/zram0, а в Armbian zram0 часто уже занят
   # (под /var/log или своей подкачкой) — и zramswap падает с «Device or resource busy».
   sudo systemctl disable --now zramswap >/dev/null 2>&1 || true
-  sudo tee /usr/local/sbin/irene-zram-swap >/dev/null <<'ZRAM'
+  sudo tee /usr/local/sbin/ruslana-zram-swap >/dev/null <<'ZRAM'
 #!/bin/sh
 # Подкачка в сжатой памяти (zram) для Русланы: на свободном устройстве zram, если zram-подкачки ещё нет.
 grep -q '^/dev/zram' /proc/swaps && exit 0
@@ -182,25 +182,25 @@ size=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) * 60 / 100 ))K
 dev=$(zramctl --find --size "$size" --algorithm zstd 2>/dev/null) || dev=$(zramctl --find --size "$size") || exit 1
 mkswap "$dev" >/dev/null && swapon -p 100 "$dev"
 ZRAM
-  sudo chmod 755 /usr/local/sbin/irene-zram-swap
-  sudo tee /etc/systemd/system/irene-zram.service >/dev/null <<'UNIT'
+  sudo chmod 755 /usr/local/sbin/ruslana-zram-swap
+  sudo tee /etc/systemd/system/ruslana-zram.service >/dev/null <<'UNIT'
 [Unit]
 Description=Ruslana: zram swap
 After=local-fs.target armbian-zram-config.service armbian-ramlog.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/irene-zram-swap
+ExecStart=/usr/local/sbin/ruslana-zram-swap
 [Install]
 WantedBy=multi-user.target
 UNIT
   sudo systemctl daemon-reload
-  sudo systemctl enable irene-zram >/dev/null 2>&1 || true
+  sudo systemctl enable ruslana-zram >/dev/null 2>&1 || true
   # swapon и zramctl лежат в /usr/sbin — у обычного пользователя их нет в PATH; /proc/swaps читается всеми
-  if sudo systemctl restart irene-zram && grep -q '^/dev/zram' /proc/swaps; then
+  if sudo systemctl restart ruslana-zram && grep -q '^/dev/zram' /proc/swaps; then
     echo "    zram-подкачка: $(awk '/^\/dev\/zram/ {printf "%s %d МБ ", $1, $3/1024}' /proc/swaps)"
   else
-    echo "!! zram-подкачка не включилась: journalctl -u irene-zram -n 20 (Руслана работает и без неё, но тесно)"
+    echo "!! zram-подкачка не включилась: journalctl -u ruslana-zram -n 20 (Руслана работает и без неё, но тесно)"
   fi
 fi
 
@@ -214,8 +214,45 @@ if [ $WITH_AEC = 1 ]; then
   echo "==> Эхоподавление: включится после установки — bash $SCRIPTS/enable_aec.sh"
 fi
 
-mkdir -p ~/.config/systemd/user ~/.config/irene
+mkdir -p ~/.config/systemd/user
 UNIT_SED="s#@REPO@#$REPO#g"
+
+# До переименования проекта службы и папки назывались irene*: переносим настройки и убираем старые службы
+if ls ~/.config/systemd/user/irene*.service /etc/systemd/system/irene-*.service >/dev/null 2>&1 \
+   || [ -d ~/.config/irene ] || [ -e /etc/tmpfiles.d/irene-cpufreq.conf ]; then
+  echo "==> Переход со старого имени (irene → ruslana): службы, настройки мультирума и эхоподавления"
+  for u in irene irene-snapclient irene-snapserver irene-dlna; do
+    systemctl --user disable --now "$u" 2>/dev/null || true
+    rm -f ~/.config/systemd/user/"$u".service
+  done
+  systemctl --user daemon-reload
+  if [ -d ~/.config/irene ]; then
+    mkdir -p ~/.config/ruslana && cp -an ~/.config/irene/. ~/.config/ruslana/ && rm -rf ~/.config/irene
+  fi
+  # комнаты, группы и громкости snapserver
+  if [ -d ~/.local/share/irene-snap ] && [ ! -e ~/.local/share/ruslana-snap ]; then
+    mv ~/.local/share/irene-snap ~/.local/share/ruslana-snap
+  fi
+  rm -f ~/.config/wireplumber/bluetooth.lua.d/80-irene-headless.lua ~/.config/wireplumber/wireplumber.conf.d/80-irene-headless.conf
+  sudo systemctl disable --now irene-bt-agent 2>/dev/null || true
+  # zram не выключаем (swapoff на занятой приставке может кончиться OOM): только меняем службу — новая увидит,
+  # что подкачка уже есть, и ничего не сделает
+  sudo systemctl disable irene-zram 2>/dev/null || true
+  sudo rm -f /etc/systemd/system/irene-bt-agent.service /etc/systemd/system/irene-zram.service \
+             /usr/local/sbin/irene-zram-swap /etc/tmpfiles.d/irene-cpufreq.conf
+  sudo systemctl daemon-reload
+  # выход для звука с телефона создаёт сама Руслана; старый (irene_phone) живёт до перезапуска PipeWire
+  pactl list short modules 2>/dev/null | awk '/sink_name=irene_phone/ {print $1}' | xargs -r -n1 pactl unload-module 2>/dev/null || true
+  OLD_AEC=~/.config/pipewire/pipewire.conf.d/50-irene-aec.conf
+  if [ -e "$OLD_AEC" ]; then
+    sed 's/irene_aec/ruslana_aec/g' "$OLD_AEC" > "${OLD_AEC%/*}/50-ruslana-aec.conf" && rm -f "$OLD_AEC"
+    systemctl --user restart pipewire pipewire-pulse wireplumber || true
+    sleep 3
+    pactl set-default-sink ruslana_aec_sink 2>/dev/null || true
+    pactl set-default-source ruslana_aec_source 2>/dev/null || true
+  fi
+fi
+mkdir -p ~/.config/ruslana
 
 # прежние версии ставили AirPlay (shairport-sync) — убираем
 if [ -e ~/.config/systemd/user/irene-airplay.service ]; then
@@ -228,12 +265,12 @@ if [ $WITH_SNAP = 1 ] && command -v snapserver >/dev/null; then
   echo "==> Мультирум: snapserver (три линии музыки) и snapclient для динамика приставки"
   # системный snapserver из пакета не нужен: наш работает от пользователя, чтобы плеер писал в его fifo
   sudo systemctl disable --now snapserver snapclient 2>/dev/null || true
-  SNAP_RUN="/run/user/$(id -u)/irene-snap"
-  SNAP_DATA="$HOME/.local/share/irene-snap"
+  SNAP_RUN="/run/user/$(id -u)/ruslana-snap"
+  SNAP_DATA="$HOME/.local/share/ruslana-snap"
   SNAP_SED="s#@RUNDIR@#$SNAP_RUN#g; s#@DATADIR@#$SNAP_DATA#g"
-  sed "$SNAP_SED" "$SCRIPTS/snapserver.conf" > ~/.config/irene/snapserver.conf
-  sed "$SNAP_SED" "$SCRIPTS/irene-snapserver.service" > ~/.config/systemd/user/irene-snapserver.service
-  cp "$SCRIPTS/irene-snapclient.service" ~/.config/systemd/user/
+  sed "$SNAP_SED" "$SCRIPTS/snapserver.conf" > ~/.config/ruslana/snapserver.conf
+  sed "$SNAP_SED" "$SCRIPTS/ruslana-snapserver.service" > ~/.config/systemd/user/ruslana-snapserver.service
+  cp "$SCRIPTS/ruslana-snapclient.service" ~/.config/systemd/user/
   echo "    snapserver $(snapserver --version 2>/dev/null | head -1 | grep -o '[0-9][0-9.]*' | head -1): порт 1704 (клиенты), 1705 (управление)"
 elif [ $WITH_SNAP = 1 ]; then
   echo "!! snapserver не установился — мультирума не будет, музыка играет на динамике приставки"
@@ -242,7 +279,7 @@ fi
 
 if [ $WITH_DLNA = 1 ]; then
   echo "==> DLNA/UPnP (Android): gmediarender"
-  sed "$UNIT_SED" "$SCRIPTS/irene-dlna.service" > ~/.config/systemd/user/irene-dlna.service
+  sed "$UNIT_SED" "$SCRIPTS/ruslana-dlna.service" > ~/.config/systemd/user/ruslana-dlna.service
 fi
 
 if [ $WITH_BT = 1 ]; then
@@ -252,37 +289,37 @@ if [ $WITH_BT = 1 ]; then
   # Приставка без монитора: WirePlumber по умолчанию включает Bluetooth-звук только при «активном сеансе за экраном»,
   # а через SSH такого нет — телефон видит Ruslana, но подключиться не может («Не удалось подключиться»).
   mkdir -p ~/.config/wireplumber/bluetooth.lua.d ~/.config/wireplumber/wireplumber.conf.d
-  echo 'bluez_monitor.properties["with-logind"] = false' > ~/.config/wireplumber/bluetooth.lua.d/80-irene-headless.lua
+  echo 'bluez_monitor.properties["with-logind"] = false' > ~/.config/wireplumber/bluetooth.lua.d/80-ruslana-headless.lua
   printf 'wireplumber.profiles = {\n  main = {\n    monitor.bluez.seat-monitoring = disabled\n  }\n}\n' \
-    > ~/.config/wireplumber/wireplumber.conf.d/80-irene-headless.conf
+    > ~/.config/wireplumber/wireplumber.conf.d/80-ruslana-headless.conf
   systemctl --user restart wireplumber 2>/dev/null || true
-  sudo cp "$SCRIPTS/irene-bt-agent.service" /etc/systemd/system/
+  sudo cp "$SCRIPTS/ruslana-bt-agent.service" /etc/systemd/system/
   sudo systemctl daemon-reload
   sudo systemctl enable --now bluetooth || true
   sleep 2
   if bluetoothctl list 2>/dev/null | grep -q Controller; then
-    sudo systemctl enable irene-bt-agent
-    sudo systemctl restart irene-bt-agent || echo "!! Bluetooth-агент не запустился: journalctl -u irene-bt-agent -n 30"
+    sudo systemctl enable ruslana-bt-agent
+    sudo systemctl restart ruslana-bt-agent || echo "!! Bluetooth-агент не запустился: journalctl -u ruslana-bt-agent -n 30"
   else
-    sudo systemctl disable irene-bt-agent 2>/dev/null || true
+    sudo systemctl disable ruslana-bt-agent 2>/dev/null || true
     echo "!! Bluetooth-адаптер не найден — Bluetooth пропущен, остальное работает."
     echo "!! Встроенный модуль приставки может не поддерживаться ядром — подойдёт USB-донгл (RTL8761B),"
-    echo "!! после подключения: sudo systemctl enable --now irene-bt-agent"
+    echo "!! после подключения: sudo systemctl enable --now ruslana-bt-agent"
   fi
 fi
 
 echo "==> Сервис Русланы"
-sed "$UNIT_SED" "$SCRIPTS/irene.service" > ~/.config/systemd/user/irene.service
+sed "$UNIT_SED" "$SCRIPTS/ruslana.service" > ~/.config/systemd/user/ruslana.service
 if [ $LITE = 1 ]; then
   # 1 ГБ: голос Silero (~450 МБ) + распознавание + mpv — около 700 МБ. Ниже MemoryHigh ядро постоянно выдавливает
   # Руслану в подкачку и притормаживает её на каждом выделении памяти (заметно как паузы в ответах).
-  sed -i 's/^MemoryHigh=.*/MemoryHigh=780M/; s/^MemoryMax=.*/MemoryMax=870M/' ~/.config/systemd/user/irene.service
+  sed -i 's/^MemoryHigh=.*/MemoryHigh=780M/; s/^MemoryMax=.*/MemoryMax=870M/' ~/.config/systemd/user/ruslana.service
 fi
 chmod +x "$SCRIPTS"/*.sh
 systemctl --user daemon-reload
-UNITS="irene"
-[ $WITH_SNAP = 1 ] && UNITS="irene-snapserver irene-snapclient $UNITS"
-[ $WITH_DLNA = 1 ] && UNITS="$UNITS irene-dlna"
+UNITS="ruslana"
+[ $WITH_SNAP = 1 ] && UNITS="ruslana-snapserver ruslana-snapclient $UNITS"
+[ $WITH_DLNA = 1 ] && UNITS="$UNITS ruslana-dlna"
 # shellcheck disable=SC2086
 systemctl --user enable $UNITS
 # при повторной установке перезапускаем уже работающие сервисы, чтобы подхватить новый код
@@ -299,7 +336,7 @@ cat <<EOF
   2. Клиенты ESP32 (esp32_client/README.md): сервер $(hostname -I | awk '{print $1}'), порт 8765,
      ключ: $ROOMS_TOKEN
   3. Запуск:          systemctl --user start $UNITS
-     Логи:            journalctl --user-unit irene -f
+     Логи:            journalctl --user-unit ruslana -f
   4. Микрофон приставки (если нужен): arecord -l, pactl list short sources
 
 Перезайдите по SSH, чтобы применились группы audio/bluetooth.

@@ -19,13 +19,13 @@
 | `verify.py` | независимая проверка готовых Gerber: связность цепей и отсутствие замыканий |
 | `schematic.py` | принципиальная схема (SVG → PDF) |
 | `render.py` | картинки разводки и сборочного чертежа |
-| `build.py` | всё вместе → `../irene-client` |
+| `build.py` | всё вместе → `../ruslana-client` |
 | `routed.ses` | сохранённая разводка (Freerouting 1.9) |
 
-Нужно: Python 3 с numpy, scipy, Pillow, playwright (для PDF схемы); папка `IRENE_PCB_EXT` с
+Нужно: Python 3 с numpy, scipy, Pillow, playwright (для PDF схемы); папка `RUSLANA_PCB_EXT` с
 [kiutils](https://github.com/mvnmgrx/kiutils) (`kiutils/src`), библиотеками посадочных мест KiCad
 (`kicad-footprints`, нужные `.pretty`) и Espressif (`kicad-libraries`), для `--route` ещё `freerouting19.jar`, Java и xvfb.
 
 Если двигаете детали в `placement.py`, разводку нужно повторить: `python3 build.py --route` (15–25 минут).
 `--reuse` — взять готовую разводку из `_routed_state.json` (быстро, для правок заливки и выгрузки).
-Дальше плату удобнее дорабатывать прямо в KiCad (`../irene-client/kicad`) — генератор нужен для первой версии.
+Дальше плату удобнее дорабатывать прямо в KiCad (`../ruslana-client/kicad`) — генератор нужен для первой версии.

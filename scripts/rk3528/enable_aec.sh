@@ -10,7 +10,7 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 CONF_DIR=~/.config/pipewire/pipewire.conf.d
-CONF="$CONF_DIR/50-irene-aec.conf"
+CONF="$CONF_DIR/50-ruslana-aec.conf"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 set_barge_in() {
@@ -32,7 +32,7 @@ if [ "${1:-on}" = off ]; then
   set_barge_in 0
   systemctl --user restart pipewire pipewire-pulse wireplumber
   sleep 3
-  systemctl --user restart irene 2>/dev/null || true
+  systemctl --user restart ruslana 2>/dev/null || true
   echo "Эхоподавление выключено, микрофон снова отключается на время ответа."
   exit 0
 fi
@@ -44,15 +44,15 @@ fi
 
 # реальные динамик и микрофон: к ним явно привязываем эхоподавление
 # (если AEC уже включён и выбран по умолчанию — берём сохранённые при первом включении)
-SAVED=~/.config/irene/aec-devices
+SAVED=~/.config/ruslana/aec-devices
 REAL_SINK="$(pactl get-default-sink)"
 REAL_SOURCE="$(pactl get-default-source)"
-if [[ "$REAL_SINK$REAL_SOURCE" == *irene_aec* ]]; then
+if [[ "$REAL_SINK$REAL_SOURCE" =~ (ruslana|irene)_aec ]]; then   # irene_aec — до переименования проекта
   [ -f "$SAVED" ] || { echo "!! Сначала выберите реальные устройства: pactl set-default-sink/source ..."; exit 1; }
   # shellcheck disable=SC1090
   . "$SAVED"
 fi
-mkdir -p ~/.config/irene
+mkdir -p ~/.config/ruslana
 printf 'REAL_SINK=%q\nREAL_SOURCE=%q\n' "$REAL_SINK" "$REAL_SOURCE" > "$SAVED"
 echo "    динамик:  $REAL_SINK"
 echo "    микрофон: $REAL_SOURCE"
@@ -60,11 +60,11 @@ echo "    микрофон: $REAL_SOURCE"
 mkdir -p "$CONF_DIR"
 sed -e "s#capture.props = { #capture.props = { target.object = \"$REAL_SOURCE\" #" \
     -e "s#playback.props = { #playback.props = { target.object = \"$REAL_SINK\" #" \
-    "$REPO/scripts/rk3528/50-irene-aec.conf" > "$CONF"
+    "$REPO/scripts/rk3528/50-ruslana-aec.conf" > "$CONF"
 systemctl --user restart pipewire pipewire-pulse wireplumber
 sleep 3
 
-if ! pactl list short sinks | grep -q irene_aec_sink; then
+if ! pactl list short sinks | grep -q ruslana_aec_sink; then
   echo "!! Узлы эхоподавления не появились. Смотрите: journalctl --user-unit pipewire -n 30"
   rm -f "$CONF"
   systemctl --user restart pipewire pipewire-pulse wireplumber
@@ -72,10 +72,10 @@ if ! pactl list short sinks | grep -q irene_aec_sink; then
 fi
 
 # весь звук — через эхоподавление (WirePlumber запомнит выбор и после перезагрузки)
-pactl set-default-sink irene_aec_sink
-pactl set-default-source irene_aec_source
+pactl set-default-sink ruslana_aec_sink
+pactl set-default-source ruslana_aec_source
 set_barge_in 1
-systemctl --user restart irene irene-snapclient 2>/dev/null || systemctl --user restart irene 2>/dev/null || true
+systemctl --user restart ruslana ruslana-snapclient 2>/dev/null || systemctl --user restart ruslana 2>/dev/null || true
 
 cat <<EOF
 Готово: эхоподавление включено, Руслану можно перебивать.
