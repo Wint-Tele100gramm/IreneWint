@@ -60,6 +60,16 @@ footer { background: var(--panel); border-top: 1px solid var(--line); padding-bo
 .mic .ring { position: absolute; inset: -6px; border-radius: 50%; border: 3px solid var(--bad); opacity: 0;
   transform: scale(var(--lvl, 1)); transition: transform .08s, opacity .2s; pointer-events: none; }
 .mic.live .ring { opacity: .5; }
+.player { max-width: 760px; margin: 0 auto; padding: 8px 12px 0; display: flex; align-items: center; gap: 8px; }
+.player[hidden] { display: none; }
+.player .what { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player .what b { color: var(--accent); margin-right: 4px; }
+.pbtn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); cursor: pointer; font-size: 14px; flex: none; }
+.player input[type=range] { width: 90px; flex: none; }
+.tap { position: fixed; inset: auto 16px 140px; margin: 0 auto; max-width: 420px; background: var(--accent); color: #fff;
+  border: 0; border-radius: 12px; padding: 12px; font: inherit; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+.tap[hidden] { display: none; }
 .status { max-width: 760px; margin: 0 auto; padding: 0 16px 6px; color: var(--muted); font-size: 12px; min-height: 18px; }
 dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text);
   width: min(460px, calc(100vw - 32px)); padding: 18px; }
@@ -94,6 +104,13 @@ a { color: var(--accent); }
     Имя «Руслана» говорить не нужно.</div>
 </div></main>
 <footer>
+  <div class="player" id="player" hidden>
+    <span class="what" id="pWhat"><b>♪</b>Музыка</span>
+    <button class="pbtn" id="pPause" title="Пауза / продолжить" aria-label="Пауза">⏯</button>
+    <button class="pbtn" id="pNext" title="Дальше" aria-label="Дальше">⏭</button>
+    <button class="pbtn" id="pStop" title="Выключить" aria-label="Выключить">⏹</button>
+    <input type="range" id="pVol" min="0" max="100" step="5" title="Громкость музыки" aria-label="Громкость музыки">
+  </div>
   <div class="status" id="status"></div>
   <div class="bar">
     <textarea id="text" rows="1" placeholder="Команда текстом" enterkeyhint="send"></textarea>
@@ -105,6 +122,8 @@ a { color: var(--accent); }
     </button>
   </div>
 </footer>
+
+<button class="tap" id="tap" hidden>Нажмите, чтобы включить звук</button>
 
 <dialog id="settings">
   <form method="dialog" id="settingsForm">
@@ -128,6 +147,9 @@ a { color: var(--accent); }
       </select>
     </label>
     <label class="c"><input type="checkbox" id="sVoice"> Ответы голосом</label>
+    <label class="c"><input type="checkbox" id="sMusic"> Музыка и радио в этом браузере</label>
+    <span class="hint">Выключено — «включи музыку» отсюда играет на колонке комнаты с тем же названием
+      или на динамике приставки.</span>
     <label class="f">Громкость ответов
       <input type="range" id="sVolume" min="0" max="100" step="5">
     </label>
@@ -153,7 +175,7 @@ function loadCfg() {
   let c = {};
   try { c = JSON.parse(localStorage.getItem(STORE) || "{}"); } catch {}
   return Object.assign({ key: "", name: "Браузер", id: "web-" + Math.random().toString(16).slice(2, 6),
-                         mode: "ptt", voice: true, volume: 80 }, c);
+                         mode: "ptt", voice: true, volume: 80, music: true }, c);
 }
 let cfg = loadCfg();
 function saveCfg() { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch {} }
@@ -197,6 +219,7 @@ function connect() {
         if (m.name && m.name !== cfg.name)
           add("sys", `Комната на сервере — «${m.name}» (назначена в веб-интерфейсе, вкладка «Комнаты»)`);
         if (typeof m.volume === "number") setVolume(m.volume);
+        if (cfg.music) snap.start();
         break;
       case "error":
         if (m.message === "bad token") { add("sys bad", "Неверный ключ клиентов"); cfg.key = ""; saveCfg(); }
@@ -209,12 +232,14 @@ function connect() {
       case "wake": wakeUntil = Date.now() + 6000; setStatus("Слушаю продолжение…"); break;
       case "idle": wakeUntil = 0; if (!capturing) setStatus(""); break;
       case "volume": setVolume(m.value); break;
+      case "music": showMusic(m); break;
     }
   };
   ws.onclose = () => {
     const was = online; online = false;
     setDot("", "Нет связи");
     stopCapture(true);
+    snap.stop();
     if (!cfg.key) { openSettings(); return; }
     if (was) add("sys", "Связь с Русланой потеряна — переподключаюсь");
     setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);
@@ -262,7 +287,7 @@ function audioCtx() {
 }
 function unlockAudio() { const c = audioCtx(); if (c.state === "suspended") c.resume(); }
 function setVolume(v) { cfg.volume = Math.max(0, Math.min(100, v | 0)); saveCfg(); if (gain) gain.gain.value = cfg.volume / 100; }
-function ttsStart(rate) { ttsRate = rate; const c = audioCtx(); nextTime = Math.max(nextTime, c.currentTime + 0.08); setStatus("Отвечаю…"); }
+function ttsStart(rate) { ttsRate = rate; const c = audioCtx(); nextTime = Math.max(nextTime, c.currentTime + 0.08); setStatus("Отвечаю…"); snap.duck(); }
 function playChunk(buf) {
   if (!cfg.voice) return;
   const c = audioCtx();
@@ -285,6 +310,151 @@ function ttsEnd() {
 }
 function stopVoice() { for (const s of sources) { try { s.stop(); } catch {} } sources.clear(); nextTime = 0; playingUntil = 0; }
 const speaking = () => performance.now() < playingUntil + 400;   // хвост эха
+
+// ---------------------------------------------------------------- музыка: клиент Snapcast
+// Тот же протокол, что у клиентов ESP32 (esp32_client/IreneClient/snap_proto.h), через мост сервера /snap:
+// сообщение = заголовок 26 байт + данные. Часы сверяются с сервером (медиана), каждый кусок играется в своё время —
+// синхронно с колонками в других комнатах той же линии. ID клиента = ID комнаты: Руслана сама включает сюда музыку.
+const snap = (() => {
+  const T = { CODEC: 1, CHUNK: 2, SETTINGS: 3, TIME: 4, HELLO: 5, CLIENT_INFO: 7 };
+  let sock = null, timer = null, msgId = 1, want = false, retryMs = 2000;
+  let fmt = null, bufferMs = 600, latencyMs = 0, volume = 100, muted = false;
+  let diffs = [], diffUs = 0, next = 0, out = null, duckUntil = 0, lastChunk = 0;
+  const stats = { played: 0, late: 0, resync: 0 };      // для отладки: ruslanaSnap.stats в консоли браузера
+  const nowUs = () => (performance.timeOrigin + performance.now()) * 1000;
+
+  function header(type, size) {
+    const b = new ArrayBuffer(26 + size), v = new DataView(b), t = nowUs();
+    v.setUint16(0, type, true); v.setUint16(2, msgId++ & 0xffff, true); v.setUint16(4, 0, true);
+    v.setInt32(6, Math.floor(t / 1e6), true); v.setInt32(10, Math.floor(t % 1e6), true);
+    v.setUint32(22, size, true);
+    return [b, v];
+  }
+  function sendJson(type, obj) {
+    const js = new TextEncoder().encode(JSON.stringify(obj));
+    const [b, v] = header(type, 4 + js.length);
+    v.setUint32(26, js.length, true); new Uint8Array(b, 30).set(js);
+    if (sock && sock.readyState === 1) sock.send(b);
+  }
+  function sendTime() {
+    const [b] = header(T.TIME, 8);
+    if (sock && sock.readyState === 1) sock.send(b);
+  }
+  function output() {
+    const c = audioCtx();
+    if (!out) { out = c.createGain(); out.connect(c.destination); }
+    return out;
+  }
+  function level() {
+    const duck = performance.now() < duckUntil || speaking() || capturing;
+    return muted ? 0 : (volume / 100) * (duck ? 0.2 : 1);
+  }
+  function applyLevel() {
+    const g = output();
+    g.gain.setTargetAtTime(level(), audioCtx().currentTime, 0.08);
+  }
+  function onMessage(buf) {
+    const v = new DataView(buf);
+    const type = v.getUint16(0, true), size = v.getUint32(22, true);
+    const p = 26;
+    if (type === T.TIME) {
+      const latency = v.getInt32(p, true) * 1e6 + v.getInt32(p + 4, true);
+      const sent = v.getInt32(6, true) * 1e6 + v.getInt32(10, true);
+      const s2c = nowUs() - sent;
+      diffs.push((latency - s2c) / 2); if (diffs.length > 31) diffs.shift();
+      const sorted = [...diffs].sort((a, b) => a - b); diffUs = sorted[sorted.length >> 1];
+    } else if (type === T.SETTINGS) {
+      const n = v.getUint32(p, true);
+      try {
+        const st = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, p + 4, n)));
+        bufferMs = st.bufferMs ?? bufferMs; latencyMs = st.latency ?? latencyMs;
+        volume = st.volume ?? volume; muted = !!st.muted;
+        $("#pVol").value = volume; applyLevel();
+      } catch {}
+    } else if (type === T.CODEC) {
+      const n = v.getUint32(p, true);
+      const codec = new TextDecoder().decode(new Uint8Array(buf, p + 4, n));
+      const h = p + 8 + n;
+      fmt = codec === "pcm" ? { ch: v.getUint16(h + 22, true), rate: v.getUint32(h + 24, true), bits: v.getUint16(h + 34, true) } : null;
+      if (!fmt || fmt.bits !== 16) { fmt = null; add("sys bad", `Музыка: формат ${codec} не поддерживается — нужен pcm`); }
+      next = 0;
+    } else if (type === T.CHUNK && fmt && diffs.length >= 3) {
+      const ts = v.getInt32(p, true) * 1e6 + v.getInt32(p + 4, true);
+      const n = v.getUint32(p + 8, true);
+      play(ts, new Int16Array(buf.slice(p + 12, p + 12 + n)));
+    }
+  }
+  function play(tsUs, pcm) {
+    const c = audioCtx();
+    lastChunk = performance.now();
+    if (c.state !== "running") { $("#tap").hidden = false; return; }
+    const frames = pcm.length / fmt.ch;
+    if (!frames) return;
+    const b = c.createBuffer(fmt.ch, frames, fmt.rate);
+    for (let ch = 0; ch < fmt.ch; ch++) {
+      const d = b.getChannelData(ch);
+      for (let i = 0; i < frames; i++) d[i] = pcm[i * fmt.ch + ch] / 32768;
+    }
+    // время сервера -> время этого браузера -> время звуковой карты (с поправкой на её задержку)
+    const playUs = tsUs - diffUs + (bufferMs - latencyMs) * 1000;
+    let at = c.currentTime + (playUs - nowUs()) / 1e6 - (c.outputLatency || c.baseLatency || 0);
+    if (at < c.currentTime + 0.005) { next = 0; stats.late++; return; }   // опоздал — пропускаем
+    if (next && Math.abs(at - next) < 0.03) at = next;             // встык с предыдущим: без щелчков
+    else if (next) stats.resync++;
+    stats.played++;
+    const s = c.createBufferSource();
+    s.buffer = b; s.connect(output()); s.start(at);
+    next = at + b.duration;
+    $("#player").hidden = false;
+  }
+  function connectSock() {
+    if (!want) return;
+    const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + BASE + "snap?key=" + encodeURIComponent(cfg.key);
+    sock = new WebSocket(url); sock.binaryType = "arraybuffer";
+    sock.onopen = () => {
+      retryMs = 2000; diffs = []; next = 0;
+      sendJson(T.HELLO, { Arch: "web", ClientName: "Ruslana web", HostName: cfg.name, ID: cfg.id, Instance: 1,
+        MAC: "00:00:00:00:00:00", OS: navigator.platform || "browser", SnapStreamProtocolVersion: 2, Version: "0.31.0" });
+      let k = 0;
+      timer = setInterval(() => { if (k++ < 10 || k % 10 === 0) sendTime(); }, 100);   // часто вначале, потом раз в секунду
+    };
+    sock.onmessage = e => onMessage(e.data);
+    sock.onclose = e => {
+      clearInterval(timer); timer = null; sock = null;
+      if (e.code === 4004 && want) setStatus("Музыка: на приставке не запущен snapserver");
+      if (want) { setTimeout(connectSock, retryMs); retryMs = Math.min(retryMs * 2, 30000); }
+    };
+  }
+  setInterval(() => {                                  // строка плеера: что играет (раз в 5 с, пока есть музыка)
+    if (!want) return;
+    const recent = performance.now() - lastChunk < 3000;
+    if (recent || !$("#player").hidden) send({ type: "music_status" });
+    applyLevel();
+  }, 5000);
+  return {
+    stats, get diffMs() { return diffUs / 1000; },
+    start() { if (want) return; want = true; connectSock(); },
+    stop() { want = false; if (sock) sock.close(); $("#player").hidden = true; },
+    duck() { duckUntil = performance.now() + 1500; if (out) applyLevel(); setTimeout(() => out && applyLevel(), 1600); },
+    setVolume(vol) { volume = vol; applyLevel(); sendJson(T.CLIENT_INFO, { volume: vol, muted }); },
+  };
+})();
+
+window.ruslanaSnap = snap;
+
+function showMusic(m) {
+  $("#player").hidden = !m.playing || !cfg.music;
+  $("#pWhat").innerHTML = "";
+  const b = document.createElement("b"); b.textContent = m.paused ? "⏸" : "♪";
+  $("#pWhat").append(b, document.createTextNode(m.what || "Музыка"));
+  $("#pWhat").title = m.what || "";
+}
+function musicCmd(text) { unlockAudio(); send({ type: "text", text, wake: true }); setTimeout(() => send({ type: "music_status" }), 800); }
+$("#pPause").addEventListener("click", () => musicCmd($("#pWhat b")?.textContent === "⏸" ? "продолжи" : "пауза"));
+$("#pNext").addEventListener("click", () => musicCmd("дальше"));
+$("#pStop").addEventListener("click", () => { musicCmd("выключи музыку"); $("#player").hidden = true; });
+$("#pVol").addEventListener("input", e => snap.setVolume(+e.target.value));
+$("#tap").addEventListener("click", () => { unlockAudio(); $("#tap").hidden = true; });
 
 // ---------------------------------------------------------------- микрофон
 let stream = null, node = null, srcNode = null;
@@ -387,6 +557,7 @@ function onFrame(frame) {
 
 function beginSeg(woken) {
   if (!online) return false;
+  snap.duck();
   capturing = true;
   lastSegWake = woken;
   seg = { rmsSum: 0, frames: 0, silent: 0, voiced: 0, started: Date.now() };
@@ -460,6 +631,7 @@ async function applyMode() {
 function openSettings() {
   $("#sKey").value = cfg.key; $("#sName").value = cfg.name; $("#sId").value = cfg.id;
   $("#sMode").value = cfg.mode; $("#sVoice").checked = cfg.voice; $("#sVolume").value = cfg.volume;
+  $("#sMusic").checked = cfg.music;
   if (!$("#settings").open) $("#settings").showModal();
 }
 $("#openSettings").addEventListener("click", openSettings);
@@ -468,12 +640,15 @@ $("#settings").addEventListener("close", () => {
   const changed = cfg.key !== $("#sKey").value || cfg.name !== $("#sName").value.trim() || cfg.id !== $("#sId").value.trim()
     || cfg.voice !== $("#sVoice").checked;
   cfg.key = $("#sKey").value; cfg.name = $("#sName").value.trim() || "Браузер";
+  const musicChanged = cfg.music !== $("#sMusic").checked;
   cfg.id = $("#sId").value.trim() || cfg.id; cfg.mode = $("#sMode").value; cfg.voice = $("#sVoice").checked;
+  cfg.music = $("#sMusic").checked;
   setVolume(+$("#sVolume").value);
   saveCfg();
   unlockAudio();
   if (!ws || ws.readyState > 1) connect();
   else if (changed) { retry = 200; ws.close(); }            // переподключится сам (onclose) с новыми настройками
+  if (changed || musicChanged) { snap.stop(); if (cfg.music && online) snap.start(); }
   applyMode();
 });
 $("#sVolume").addEventListener("input", e => setVolume(+e.target.value));

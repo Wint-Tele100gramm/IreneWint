@@ -82,6 +82,8 @@ DEFAULT_OPTIONS = {
     "local_mic_gain_db": 0,      # усиление микрофона приставки/ноутбука, дБ (тихие встроенные микрофоны: 10–20)
     "cpu_boost": True,           # максимальная частота процессора на время распознавания и озвучки (Linux)
     "cpu_boost_hold_sec": 3,     # ...и ещё столько секунд после (фраза -> команда -> ответ без провалов)
+    "snap_host": "127.0.0.1",    # snapserver для музыки в браузере (/snap — мост к его TCP-порту)
+    "snap_stream_port": 1704,
     "https_port": 8766,          # тот же сервер по HTTPS (свой сертификат): браузер даёт микрофон только защищённой
                                  # странице — клиент в браузере https://<IP>:8766/client; 0 — выключено
 }
@@ -736,8 +738,12 @@ class RoomServer:
 
     # --- WebSocket ---
     async def handle_client(self, ws):
-        if self.ui and ws.request.path.split("?")[0] == "/ui":
+        path = ws.request.path.split("?")[0]
+        if self.ui and path == "/ui":
             await self.ui.handle(ws)              # страница веб-интерфейса
+            return
+        if path == "/snap":
+            await self._snap_bridge(ws)           # музыка для клиента в браузере
             return
         room = None
         try:
@@ -797,6 +803,9 @@ class RoomServer:
                     room.audio_q.put("WAKE")
                 elif t == "wake_word":
                     logger.info(f"{room.name}: клиент услышал слово активации")
+                elif t == "music_status":
+                    # клиент в браузере: что играет на его линии музыки (для строки плеера)
+                    await ws.send(json.dumps(self._music_of(room.id), ensure_ascii=False))
                 elif t == "text":
                     room.level = int(data.get("level", 1 << 30))
                     room._phrase(str(data.get("text", "")).lower().strip(), bool(data.get("wake")))
@@ -826,6 +835,61 @@ class RoomServer:
                 if self.rooms.get(room.id) is room:
                     del self.rooms[room.id]
                 logger.warning(f"Комната «{room.name}» отключилась")
+
+    def _music_of(self, room_id):
+        st = {"type": "music", "playing": False, "paused": False, "what": ""}
+        status = getattr(self.core, "music_status", None)
+        if status is None:
+            return st
+        try:
+            info = status()
+            line = (info.get("rooms") or {}).get(room_id)
+            for ln in info.get("lines") or []:
+                if ln["id"] == line and ln.get("playing"):
+                    st.update(playing=True, paused=bool(ln.get("paused")), what=ln.get("what") or "")
+        except Exception as e:
+            logger.debug(f"music_status: {e}")
+        return st
+
+    async def _snap_bridge(self, ws):
+        """Мост WebSocket <-> TCP snapserver для клиента в браузере: браузер не умеет TCP, а snapserver
+        по WebSocket (порт 1780) без HTTPS страница с HTTPS не откроет. Сообщения Snapcast идут как есть —
+        по одному в кадре WebSocket; ключ — тот же, что у клиентов (?key=)."""
+        import hmac
+        import urllib.parse
+        key = urllib.parse.parse_qs(urllib.parse.urlsplit(ws.request.path).query).get("key", [""])[0]
+        token = self.options.get("token") or ""
+        if token and not hmac.compare_digest(key.encode(), token.encode()):
+            await ws.close(4001, "bad token")
+            return
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(
+                self.options.get("snap_host", "127.0.0.1"), int(self.options.get("snap_stream_port", 1704))), 5)
+        except Exception as e:
+            logger.info(f"Музыка в браузер: нет snapserver ({e})")
+            await ws.close(4004, "no snapserver")
+            return
+
+        async def to_browser():
+            while True:
+                head = await reader.readexactly(26)
+                size = int.from_bytes(head[22:26], "little")
+                body = await reader.readexactly(size) if size else b""
+                await ws.send(head + body)
+
+        async def to_server():
+            async for msg in ws:
+                if isinstance(msg, bytes):
+                    writer.write(msg)
+                    await writer.drain()
+
+        tasks = [asyncio.ensure_future(to_browser()), asyncio.ensure_future(to_server())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            writer.close()
 
     def _ssl_context(self):
         """Сертификат для HTTPS-порта: свой, на 10 лет (options/https.crt, .key). Браузер один раз предупредит."""
