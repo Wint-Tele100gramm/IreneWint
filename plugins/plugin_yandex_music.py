@@ -577,6 +577,8 @@ def _player_of_room(rid):
     mr = _multiroom()
     if mr is None:
         return _music_players()[0]
+    if _core is not None:
+        rid = _music_room(_core, rid) or rid       # браузер: музыка его кухни или приставки
     sid = mr.stream_of(rid)
     return _line(sid) if sid else None
 
@@ -624,27 +626,77 @@ def _set_muted(rooms, muted):
                 logger.debug(e)
 
 
+def _room_caps(core, rid):
+    server = getattr(core, "rooms_server", None)
+    room = server.rooms.get(rid) if server is not None else None
+    return getattr(room, "caps", set()) if room is not None else None
+
+
+def _music_room(core, rid):
+    """Где играть музыку «для» комнаты rid. У самой комнаты нет плеера (клиент в браузере, старая прошивка) —
+    плеер другого клиента с тем же названием комнаты (ESP32 на той же кухне); для браузера — ещё динамик приставки."""
+    mr = _multiroom()
+    if mr is None or mr.has_player(rid):
+        return rid
+    names = _room_names(core)
+    name = names.get(rid)
+    for cid, c in mr.clients().items():
+        if cid != rid and c["connected"] and name and names.get(cid) == name:
+            return cid
+    caps = _room_caps(core, rid)
+    if caps is not None and "text" in caps and mr.has_player(LOCAL):
+        return LOCAL
+    return None
+
+
+_subs = {}                   # последние замены: комната без плеера -> где на самом деле играет
+
+
 def _assign(core, rooms, player):
-    """Подключить комнаты к линии. Возвращает список комнат без плеера Snapcast."""
+    """Подключить комнаты к линии. Возвращает список комнат без плеера Snapcast (и без замены)."""
     mr = _multiroom()
     if mr is None:
         return []
-    missing = []
+    missing, real = [], []
+    _subs.clear()
     for r in rooms:
-        if not mr.has_player(r):
+        target = _music_room(core, r)
+        if target is None:
             missing.append(r)
             continue
-        mr.assign(r, player.stream if player else None)
-    _set_muted([r for r in rooms if r not in missing], bool(player and player.active and player.paused()))
+        if target != r:
+            _subs[r] = target
+        if target not in real:
+            real.append(target)
+            mr.assign(target, player.stream if player else None)
+    _set_muted(real, bool(player and player.active and player.paused()))
     _cleanup()
     return missing
+
+
+def _subs_text(core):
+    """Замена «браузер -> колонка той же комнаты» понятна и так; про динамик приставки — говорим."""
+    if any(t == LOCAL for t in _subs.values()):
+        return "Браузер музыку не играет — играет на динамике приставки"
+    return ""
 
 
 def _no_player_text(core, missing):
     if not missing:
         return ""
-    return (f"В комнате {_names(core, missing)} нет плеера для музыки — обновите прошивку клиента."
-            if len(missing) == 1 else f"В комнатах {_names(core, missing)} нет плеера для музыки.")
+    why = []
+    for r in missing:
+        caps = _room_caps(core, r)
+        if caps is None:
+            why.append(f"{_name(core, r)} не подключена")
+        elif "text" in caps:
+            why.append(f"{_name(core, r)} — это браузер, а он музыку не играет. Скажите, например: на кухне")
+        elif "snap" in caps:
+            why.append(f"{_name(core, r)}: клиент ещё не подключился к серверу музыки, подождите полминуты")
+        else:
+            why.append(f"в комнате {_name(core, r)} нет плеера для музыки — обновите прошивку клиента")
+    text = "; ".join(why)
+    return text[0].upper() + text[1:] + "."
 
 
 def _pick_player(core, rooms):
@@ -828,10 +880,13 @@ def _start(core, phrase, starter, announce, need_token=True):
             return "Не получилось включить музыку: не запускается проигрыватель mpv"
         if result is None and not callable(announce):
             return "Не получилось включить музыку"
+        if result is not None and missing and len(missing) == len(rooms):
+            return _no_player_text(core, missing)          # играть негде — «Включаю…» не говорим
         t = announce(result) if callable(announce) else announce
         if result is not None and _mr is not None and rooms != [here]:
             t += ": " + _names(core, [r for r in rooms if r not in missing])
-        warn = _no_player_text(core, missing)
+        sub = _subs_text(core)
+        warn = " ".join(x for x in (sub + "." if sub else "", _no_player_text(core, missing)) if x)
         return f"{t}. {warn}" if warn else t
 
     _run(core, go, announce=text, need_token=need_token)
