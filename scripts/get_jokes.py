@@ -5,6 +5,8 @@
   hf          — датасет igorktech/anekdots на Hugging Face (лицензия ODC-BY; анекдоты с anekdot.ru 1996–2023,
                 ~500 тыс. штук с оценками читателей). Берём самые высоко оценённые — через открытый API
                 datasets-server.huggingface.co, без скачивания всего датасета (~120 МБ).
+  open        — датасет IgorVolochay/russian_jokes на Hugging Face (MIT, ~150 тыс. анекдотов, без оценок и без
+                пометки «для взрослых» — скачивается одним файлом 44 МБ без входа). Берётся, если igorktech недоступен.
   rzhunemogu  — rzhunemogu.ru: случайные анекдоты, отдельная категория «для взрослых».
 
 Анекдоты делятся на обычные и пошлые (по словам-признакам; мат — тоже в «пошлые»). Выбрасываются:
@@ -15,6 +17,7 @@
 Запуск (на приставке, из корня репозитория):
     .venv/bin/python scripts/get_jokes.py                    # hf, 3000 обычных и 1500 пошлых
     .venv/bin/python scripts/get_jokes.py --normal 5000 --adult 2000
+    .venv/bin/python scripts/get_jokes.py --source open       # сразу IgorVolochay/russian_jokes
     .venv/bin/python scripts/get_jokes.py --source rzhunemogu --normal 500 --adult 300
     .venv/bin/python scripts/get_jokes.py --source all        # оба источника вместе
     .venv/bin/python scripts/get_jokes.py --file data/anekdots.json   # файл, скачанный вручную
@@ -43,6 +46,8 @@ OUT = os.path.join(ROOT, "data", "jokes.json")
 HF_API = "https://datasets-server.huggingface.co"
 HF_DATASET = "igorktech/anekdots"
 RZH_URLS = ("https://rzhunemogu.ru/RandJSON.aspx", "http://rzhunemogu.ru/RandJSON.aspx")
+OPEN_DATASET = "IgorVolochay/russian_jokes"
+OPEN_URL = f"https://huggingface.co/datasets/{OPEN_DATASET}/resolve/main/dataset.json"
 LOCAL_FILES = ("anekdots.json", "anekdots.jsonl", "anekdots.json.gz", "anekdots.jsonl.gz")
 UA = {"User-Agent": "RuslanaVoiceAssistant/1.0 (jokes downloader)"}
 
@@ -345,6 +350,19 @@ class _Scan:
         self.buf += more
         return True
 
+    def json_value(self):
+        """Одно значение JSON (объект, строка, число) с текущего места."""
+        dec = json.JSONDecoder()
+        self.skip(" \t\r\n")
+        while True:
+            try:
+                v, end = dec.raw_decode(self.buf, self.pos)
+                self.pos = end
+                return v
+            except ValueError:
+                if not self._fill_keep():
+                    raise
+
 
 def _iter_column_rows(path):
     """Файл-«словарь столбцов»: {'total_mark': [..], 'date': [..], ..., 'text': [..]} — так его сохраняет
@@ -363,6 +381,37 @@ def _iter_column_rows(path):
                 return
             key = sc.token()
             sc.expect(":")
+            if sc.skip(" \t\r\n") == "{" and str(key).isdigit():
+                # pandas to_json(orient="index"): {"0": {"text": ...}, "1": {...}} — значение и есть строка
+                v = sc.json_value()
+                text = v.get("text") or v.get("content") or v.get("joke") or "" if isinstance(v, dict) else ""
+                mark = v.get("total_mark", v.get("upvote", v.get("rating"))) if isinstance(v, dict) else None
+                yield text, float(mark) if isinstance(mark, (int, float)) else -int(key)
+                continue
+            if sc.skip(" \t\r\n") == "{":
+                # pandas to_json (по столбцам): {"text": {"0": "...", "1": "..."}}
+                sc.pos += 1
+                i = 0
+                while True:
+                    c = sc.skip()
+                    if c == "}":
+                        sc.pos += 1
+                        break
+                    if c == "":
+                        raise ValueError("файл оборвался")
+                    sc.token()
+                    sc.expect(":")
+                    v = sc.json_value()
+                    if isinstance(v, dict):
+                        text = v.get("text") or v.get("content") or v.get("joke") or ""
+                        mark = v.get("total_mark", v.get("upvote", v.get("rating")))
+                        yield text, float(mark) if isinstance(mark, (int, float)) else -i
+                    elif key in ("text", "content", "joke"):
+                        yield (v or ""), (marks[i] if marks is not None and i < len(marks) else -i)
+                    i += 1
+                    if i % 50000 == 0:
+                        print(f"\r   строк: {i}", end="", flush=True)
+                continue
             sc.expect("[")
             want = key in ("total_mark", "upvote", "rating") and marks is None
             col = array.array("d") if want else None
@@ -393,7 +442,7 @@ def _is_column_file(path):
     opener = gzip.open if path.endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8-sig") as f:
         head = f.read(4096)
-    return re.match(r"\s*\{\s*['\"][^'\"]+['\"]\s*:\s*\[", head) is not None
+    return re.match(r"\s*\{\s*['\"][^'\"]+['\"]\s*:\s*[\[\{]", head) is not None
 
 
 def _iter_file_rows(path):
@@ -416,14 +465,18 @@ def _iter_file_rows(path):
         yield text, mark
 
 
-def from_file(path, pools, want):
-    """Взять из файла лучшие по оценке анекдоты (поле total_mark; нет его — upvote; нет и его — по порядку)."""
+def from_file(path, pools, want, shuffle=False):
+    """Взять из файла лучшие по оценке анекдоты (поле total_mark; нет его — upvote; нет и его — по порядку,
+    а с shuffle — случайные)."""
     import heapq
+    import random
     print(f"==> Файл {path}")
     heaps = {"normal": [], "adult": []}
     keys = set()
     n = 0
     for n, (text, mark) in enumerate(_iter_file_rows(path), 1):
+        if shuffle and mark <= 0:
+            mark = random.random()            # оценок нет: случайные из всего файла, а не первые
         text = clean(str(text))
         kind = classify(text)
         if kind is None:
@@ -448,6 +501,37 @@ def from_file(path, pools, want):
                 pools[kind].append(text)
 
 
+def from_open(pools, want):
+    """IgorVolochay/russian_jokes: один файл JSON, скачивается напрямую (не через datasets-server), без входа.
+    Оценок нет — из ~150 тыс. берутся случайные подходящие (короткие, без латиницы, без оскорблений)."""
+    print(f"==> Hugging Face: {OPEN_DATASET} (MIT), один файл 44 МБ")
+    tmp = os.path.join(ROOT, "data", "russian_jokes.json.part")
+    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+    headers = dict(UA)
+    if os.environ.get("HF_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"]
+    try:
+        with requests.get(OPEN_URL, headers=headers, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or 0)
+            got = 0
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_content(1 << 16):
+                    f.write(chunk)
+                    got += len(chunk)
+                    if total:
+                        print(f"\r   скачано {got * 100 // total}%", end="", flush=True)
+        print()
+        from_file(tmp, pools, want, shuffle=True)
+    except Exception as e:
+        print(f"\n!! {OPEN_DATASET} не скачался: {e}")
+    finally:
+        try:
+            os.remove(tmp)                 # 44 МБ на приставке не держим: нужное уже в data/jokes.json
+        except OSError:
+            pass
+
+
 _seen = set()
 
 
@@ -464,7 +548,7 @@ def add(pools, want, text, adult_hint=False, mark=None):
 
 def main():
     ap = argparse.ArgumentParser(description="Скачать анекдоты для Русланы")
-    ap.add_argument("--source", choices=["hf", "rzhunemogu", "all"], default="hf")
+    ap.add_argument("--source", choices=["hf", "open", "rzhunemogu", "all"], default="hf")
     ap.add_argument("--normal", type=int, default=3000, help="сколько обычных анекдотов")
     ap.add_argument("--adult", type=int, default=1500, help="сколько пошлых анекдотов")
     ap.add_argument("--max-rows", type=int, default=40000, help="сколько строк датасета просмотреть, не больше")
@@ -493,8 +577,14 @@ def main():
     elif a.source in ("hf", "all"):
         from_hf(pools, want, a.max_rows)
         sources.append("Hugging Face igorktech/anekdots (ODC-BY, тексты с anekdot.ru)")
-    if not a.file and (a.source in ("rzhunemogu", "all") or (a.source == "hf" and not pools["normal"])):
+    if not a.file and (a.source in ("open", "all") or (a.source == "hf" and not pools["normal"])):
         if a.source == "hf":
+            print(f"   с igorktech/anekdots ничего не пришло — беру {OPEN_DATASET}")
+        from_open(pools, want)
+        if pools["normal"] or pools["adult"]:
+            sources.append(f"Hugging Face {OPEN_DATASET} (MIT)")
+    if not a.file and (a.source in ("rzhunemogu", "all") or (a.source in ("hf", "open") and not pools["normal"])):
+        if a.source != "all":
             print("   с Hugging Face ничего не пришло — пробую rzhunemogu.ru")
             want = {"normal": min(a.normal, 500), "adult": min(a.adult, 300)}
         from_rzhunemogu(pools, want)

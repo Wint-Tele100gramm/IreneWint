@@ -118,7 +118,11 @@ Python должен быть собран с `ssl`, `ctypes`, `sqlite3` — ск
 Анекдоты скачивает `scripts/get_jokes.py` (его вызывает `install.sh`; вручную:
 `.venv/bin/python scripts/get_jokes.py`) в `data/jokes.json`. Источник — датасет
 [igorktech/anekdots](https://huggingface.co/datasets/igorktech/anekdots) (лицензия ODC-BY, тексты с anekdot.ru),
-самые высоко оценённые читателями; запасной — rzhunemogu.ru (`--source rzhunemogu`). Обычные и пошлые
+самые высоко оценённые читателями. Если он недоступен (у датасета пометка «только для взрослых», и без входа
+Hugging Face иногда отвечает ошибкой 500) — открытый [IgorVolochay/russian_jokes](https://huggingface.co/datasets/IgorVolochay/russian_jokes)
+(MIT, ~150 тыс. анекдотов одним файлом, без оценок — берутся случайные; `--source open`), затем rzhunemogu.ru.
+Скачанный в браузере файл можно положить в `data/anekdots.json` — его возьмут без сети; с токеном —
+`HF_TOKEN=hf_... .venv/bin/python scripts/get_jokes.py`. Обычные и пошлые
 разделяются по словам-признакам (мат — тоже в пошлые). Отбрасываются пошлые анекдоты, где есть дети,
 анекдоты на национальные и прочие оскорбительные стереотипы, слишком длинные и с латиницей.
 Сколько брать: `--normal 5000 --adult 2000`.
