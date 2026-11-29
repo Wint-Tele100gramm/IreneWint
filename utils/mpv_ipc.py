@@ -2,7 +2,7 @@
 # Linux: unix-сокет. Windows: именованный канал \\.\pipe\irene-mpv — в синхронном режиме Windows не даёт
 # одновременно читать и писать, поэтому там всё делается под одной блокировкой, а события mpv
 # (конец трека) забираются опросом раз в полсекунды.
-# mpv запускается один раз в режиме --idle и живёт, пока работает Руслана.
+# mpv запускается в режиме --idle при первой команде; на одной линии — всегда ровно один процесс mpv.
 
 import collections
 import json
@@ -25,6 +25,7 @@ class MpvPlayer:
         self._proc = None
         self._sock = None
         self._lock = threading.Lock()
+        self._start_lock = threading.RLock()   # две команды сразу не должны запустить два mpv
         self._req_id = 0
         self._pending = {}
         self._reader = None
@@ -32,8 +33,38 @@ class MpvPlayer:
 
     # ---------- процесс ----------
     def start(self):
+        with self._start_lock:
+            self._start()
+
+    def _kill_strays(self):
+        """Убить mpv с этим же сокетом: от прошлого запуска Русланы или потерявший связь. Два mpv, пишущих
+        в один fifo snapserver, — это прерывания звука и лишние десятки мегабайт памяти."""
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.kill()
+            try:
+                self._proc.wait(3)
+            except Exception:
+                pass
+        self._proc = None
+        if IS_WIN:
+            return
+        mark = ("--input-ipc-server=" + self.socket_path).encode()
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    cmd = f.read().split(b"\0")
+                if mark in cmd and any(os.path.basename(c) == b"mpv" for c in cmd[:2]):
+                    os.kill(int(pid), 9)
+                    logger.warning(f"Закрыл лишний mpv (pid {pid}) на {self.socket_path}")
+            except (OSError, ValueError):
+                pass
+
+    def _start(self):
         if self._proc and self._proc.poll() is None and self._sock:
             return
+        self._kill_strays()
         if not IS_WIN and os.path.exists(self.socket_path):
             try:
                 os.remove(self.socket_path)
@@ -182,13 +213,18 @@ class MpvPlayer:
 
     def quit(self):
         """Закрыть mpv совсем (освободить память); следующая команда запустит его снова."""
+        with self._start_lock:
+            self._quit()
+
+    def _quit(self):
         proc = self._proc
         if proc is None or proc.poll() is not None:
             return
-        try:
-            self.command("quit", timeout=1.0)
-        except Exception:
-            pass
+        if self._sock:                       # без связи command() запустил бы mpv заново
+            try:
+                self.command("quit", timeout=1.0)
+            except Exception:
+                pass
         try:
             proc.wait(3)
         except Exception:
