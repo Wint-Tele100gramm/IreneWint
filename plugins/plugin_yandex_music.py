@@ -229,8 +229,11 @@ class Player:
         self.index = -1
         self.station = None      # для потоковых станций (Моя волна, радио по треку)
         self.station_name = ""
-        self.radio = None        # интернет-радио (plugin_radio): .url, .describe(), .step(±1)
+        self.radio = None        # интернет-радио (plugin_radio): .url, .describe(), .step(±1), .alt()
         self._radio_fails = 0
+        self._radio_loaded = False       # эфир хоть раз пошёл с последнего включения
+        self._radio_reconnecting = False
+        self._radio_since = 0.0
         self.batch_id = None
         self.track_started_at = 0.0
         self.active = False      # что-то играет или на паузе
@@ -290,10 +293,12 @@ class Player:
             self.queue, self.index, self.station, self.station_name = [], -1, None, ""
             self.radio = source
             self._radio_fails = 0
+            self._radio_loaded = False
             return self._play_radio()
 
     def _play_radio(self):
         self.last_error = ""
+        self._radio_since = time.time()
         try:
             self.mpv.load(self.radio.url)
             self.mpv.set("pause", False)
@@ -311,18 +316,32 @@ class Player:
         self.track_started_at = time.time()
         return self.radio
 
-    def _radio_reconnect(self, radio):
-        """Эфир оборвался: переподключаемся через 2, 4, 8… с; после 6 неудач подряд — выключаем."""
-        self._radio_fails += 1
-        if self._radio_fails > 6:
-            logger.warning(f"{self}: радио {radio.describe()} не отвечает — выключаю")
-            self.stop()
-            return
-        time.sleep(min(30, 2 ** self._radio_fails))
-        with self.lock:
-            if self.radio is radio and self.active and not self.paused():
-                logger.info(f"{self}: переподключаю радио {radio.describe()} (попытка {self._radio_fails})")
-                self._play_radio()
+    def _radio_reconnect(self, radio, reason):
+        """Эфир оборвался или не открылся. Не открылся ни разу — сначала другие адреса станции (radio.alt()),
+        потом переподключение через 2, 4, 8… с; после 6 неудач подряд — выключаем и пишем причину."""
+        try:
+            self._radio_fails += 1
+            logger.warning(f"{self}: радио {radio.describe()} ({radio.url}) — {reason or 'поток оборвался'}")
+            if not self._radio_loaded and hasattr(radio, "alt"):
+                alt = radio.alt()
+                if alt:
+                    logger.warning(f"{self}: пробую другой адрес: {alt}")
+                    with self.lock:
+                        if self.radio is radio and self.active:
+                            self._play_radio()
+                    return
+            if self._radio_fails > 6 or (not self._radio_loaded and self._radio_fails > 3):
+                logger.warning(f"{self}: радио {radio.describe()} не отвечает — выключаю. Последняя ошибка mpv: "
+                               f"{reason or self.mpv.last_error() or 'нет'}")
+                self.stop()
+                return
+            time.sleep(min(30, 2 ** self._radio_fails))
+            with self.lock:
+                if self.radio is radio and self.active and not self.paused():
+                    logger.info(f"{self}: переподключаю радио {radio.describe()} (попытка {self._radio_fails})")
+                    self._play_radio()
+        finally:
+            self._radio_reconnecting = False
 
     def play_list(self, tracks, shuffle=False, name=""):
         tracks = [t for t in tracks if t is not None and getattr(t, "available", True) is not False]
@@ -373,6 +392,7 @@ class Player:
     def next(self, feedback=True, skipped=True):
         with self.lock:
             if self.radio is not None:         # у радио «дальше» — следующий жанр станции
+                self._radio_loaded, self._radio_fails = False, 0
                 return self._play_radio() if self.radio.step(+1) else None
             if feedback:
                 self._finish_feedback(skip=skipped)
@@ -387,6 +407,7 @@ class Player:
     def prev(self):
         with self.lock:
             if self.radio is not None:
+                self._radio_loaded, self._radio_fails = False, 0
                 return self._play_radio() if self.radio.step(-1) else None
             if self.index <= 0:
                 self.mpv.command("seek", 0, "absolute")
@@ -441,11 +462,19 @@ class Player:
         if ev.get("event") == "file-loaded" and self.radio is not None:
             # эфир пошёл — сбрасываем счётчик неудач чуть позже (обрыв в первые секунды — тоже неудача)
             radio = self.radio
+            self._radio_loaded = True
             threading.Timer(20, lambda: setattr(self, "_radio_fails", 0) if self.radio is radio and self.active
                             else None).start()
         if ev.get("event") == "end-file" and ev.get("reason") in ("eof", "error") and self.active \
                 and self.radio is not None:
-            threading.Thread(target=self._radio_reconnect, args=(self.radio,), daemon=True).start()
+            if self._radio_reconnecting:
+                return                         # mpv шлёт по несколько событий — переподключаемся один раз
+            self._radio_reconnecting = True
+            reason = ev.get("file_error") or ""
+            mpv_msg = self.mpv.last_error(self._radio_since)
+            if mpv_msg:
+                reason = f"{reason}: {mpv_msg}" if reason else mpv_msg
+            threading.Thread(target=self._radio_reconnect, args=(self.radio, reason), daemon=True).start()
             return
         if ev.get("event") == "end-file" and ev.get("reason") in ("eof", "error") and self.active:
             # следующий трек — в отдельном потоке, чтобы не блокировать чтение сокета mpv

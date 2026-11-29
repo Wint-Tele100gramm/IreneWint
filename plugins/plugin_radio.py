@@ -76,7 +76,7 @@ ZAYCEV = [
     ("Бас", "bass"), ("Классика", "classic"), ("Шансон", "shanson"), ("Фолк", "folk"), ("K-pop", "kpop"),
     ("Про любовь", "holiday"), ("Детское", "zaychata"), ("Новогоднее", "newyear"),
 ]
-ZAYCEV_URL = "http://zaycevfm.cdnvideo.ru/ZaycevFM_{}_256.mp3"
+ZAYCEV_URLS = ("https://zaycevfm.cdnvideo.ru/ZaycevFM_{}_256.mp3", "http://zaycevfm.cdnvideo.ru/ZaycevFM_{}_256.mp3")
 
 POPULAR = [   # станции без жанров: (название, [другие названия], адрес)
     ("Европа Плюс", ["европа", "europa plus"], "http://ep128.hostingradio.ru:8030/ep128"),
@@ -164,9 +164,16 @@ def _best(query, items, title=lambda x: x.title, limit=0.72, partial=True):
 # ---------------- станции ----------------
 
 class Genre:
-    def __init__(self, title, url, aliases=()):
-        self.title, self.url = title, url
+    def __init__(self, title, url, aliases=(), search=""):
+        self.title = title
+        self.urls = list(url) if isinstance(url, (list, tuple)) else [url]   # запасные адреса — по очереди
         self.aliases = list(aliases) or GENRE_ALIASES.get(title, [])
+        self.search = search          # как искать этот канал в radio-browser, если все адреса не работают
+        self.searched = False
+
+    @property
+    def url(self):
+        return self.urls[0]
 
 
 class Station:
@@ -194,6 +201,7 @@ class Channel:
 
     def __init__(self, station, index):
         self.station, self.index = station, index
+        self.tried = set()            # адреса, которые не открылись при этом включении
 
     @property
     def genre(self):
@@ -209,19 +217,44 @@ class Channel:
             return self.station.title
         return f"{self.station.title}, {self.genre.title}"
 
+    def alt(self):
+        """Адрес не открылся: следующий запасной, затем — поиск канала в radio-browser. None — больше нечего."""
+        g = self.genre
+        self.tried.add(g.url)
+        for u in g.urls:
+            if u not in self.tried:
+                g.urls.remove(u)
+                g.urls.insert(0, u)            # рабочий адрес — первым и в следующий раз
+                return u
+        if g.search and not g.searched:
+            g.searched = True
+            st = _search_online(g.search)
+            if st is not None and st.genres and st.genres[0].url not in g.urls:
+                g.urls.insert(0, st.genres[0].url)
+                return g.url
+        return None
+
     def step(self, d):
         n = len(self.station.genres)
         if n <= 1:
             return False
         self.index = (self.index + d) % n
+        self.tried = set()
         _remember(self)
         return True
 
 
-def _http_json(url, timeout=8):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+def _http_json(url, timeout=8, headers=None):
+    req = urllib.request.Request(url, headers=dict({"User-Agent": UA, "Accept": "application/json"}, **(headers or {})))
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+        body = r.read().decode("utf-8", "replace")
+        ctype = r.headers.get("Content-Type", "")
+    try:
+        return json.loads(body)
+    except ValueError:
+        # не JSON: страница-заглушка, защита от ботов, переезд API — показываем, что пришло
+        sample = re.sub(r"\s+", " ", body[:80])
+        raise ValueError(f"ответ не JSON ({ctype or 'без типа'}, {len(body)} байт: {sample!r})") from None
 
 
 def _record_genres():
@@ -233,27 +266,30 @@ def _record_genres():
             with open(CACHE_FILE, encoding="utf-8") as f:
                 items = json.load(f)
             if items:
-                return [Genre(t, u) for t, u in items]
+                return [Genre(t, u, search=f"record {t}") for t, u in items]
     except (OSError, ValueError):
         pass
     try:
-        data = _http_json("https://www.radiorecord.ru/api/stations/")
+        # сайт отдаёт API своему плееру — представляемся браузером с этого сайта
+        data = _http_json("https://www.radiorecord.ru/api/stations/", headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36",
+            "Referer": "https://www.radiorecord.ru/", "X-Requested-With": "XMLHttpRequest"})
         stations = (data.get("result") or {}).get("stations") if isinstance(data, dict) else None
         items = []
         for s in stations or []:
             url = s.get(f"stream_{quality}") or s.get("stream_320") or s.get("stream_128") or s.get("stream_64")
             if s.get("title") and url:
-                items.append((s["title"], url))
+                items.append((s["title"], url))     # поиск в radio-browser — «record <жанр>»
         if len(items) >= 10:
             os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
             with open(CACHE_FILE, "w", encoding="utf-8") as f:
                 json.dump(items, f, ensure_ascii=False)
             logger.info(f"Радио Рекорд: {len(items)} жанров с сайта")
-            return [Genre(t, u) for t, u in items]
-        logger.warning("Радио Рекорд: сайт ответил без списка станций — беру встроенный")
+            return [Genre(t, u, search=f"record {t}") for t, u in items]
+        logger.info("Радио Рекорд: сайт ответил без списка станций — беру встроенный")
     except Exception as e:
-        logger.warning(f"Радио Рекорд: список с сайта не загрузился ({e}) — беру встроенный")
-    return [Genre(t, RECORD_URL.format(p)) for t, p in RECORD_FALLBACK]
+        logger.info(f"Радио Рекорд: список с сайта не загрузился ({e}) — беру встроенный (он такой же)")
+    return [Genre(t, RECORD_URL.format(p), search=f"record {t}") for t, p in RECORD_FALLBACK]
 
 
 def _catalog():
@@ -264,11 +300,12 @@ def _catalog():
         st = {}
         if _options.get("record", True):
             st["record"] = Station("record", "Радио Рекорд", ["рекорд", "record", "радио рекорд"],
-                                   [Genre(t, RECORD_URL.format(p)) for t, p in RECORD_FALLBACK],
+                                   [Genre(t, RECORD_URL.format(p), search=f"record {t}") for t, p in RECORD_FALLBACK],
                                    loader=_record_genres)
         if _options.get("zaycev", True):
             st["zaycev"] = Station("zaycev", "Зайцев FM", ["зайцев", "зайцев фм", "зайцев эф эм", "зайцы", "zaycev"],
-                                   [Genre(t, ZAYCEV_URL.format(k)) for t, k in ZAYCEV])
+                                   [Genre(t, [u.format(k) for u in ZAYCEV_URLS], search=f"zaycev {k}")
+                                    for t, k in ZAYCEV])
         if _options.get("popular", True):
             for i, (title, aliases, url) in enumerate(POPULAR):
                 st[f"pop{i}"] = Station(f"pop{i}", title, aliases, [Genre(title, url)], brand=False)
@@ -566,6 +603,7 @@ def cmd_step(core: VACore, phrase: str, d: int):
         return
 
     def go():
+        p._radio_loaded, p._radio_fails = False, 0
         res = p._play_radio()
         server = getattr(core, "rooms_server", None)
         text = f"Включаю {res.describe()}" if res else "Радио не отвечает"

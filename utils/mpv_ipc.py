@@ -4,6 +4,7 @@
 # (конец трека) забираются опросом раз в полсекунды.
 # mpv запускается один раз в режиме --idle и живёт, пока работает Руслана.
 
+import collections
 import json
 import os
 import socket
@@ -27,6 +28,7 @@ class MpvPlayer:
         self._req_id = 0
         self._pending = {}
         self._reader = None
+        self.errors = collections.deque(maxlen=20)   # последние предупреждения и ошибки mpv (stderr)
 
     # ---------- процесс ----------
     def start(self):
@@ -37,13 +39,16 @@ class MpvPlayer:
                 os.remove(self.socket_path)
             except OSError:
                 pass
-        args = ["mpv", "--idle=yes", "--no-video", "--no-terminal", "--audio-display=no",
+        # сообщения mpv (не открылся адрес, нет звукового устройства…) — в журнал Русланы, без строки состояния
+        args = ["mpv", "--idle=yes", "--no-video", "--input-terminal=no", "--msg-level=all=warn,statusline=no",
+                "--audio-display=no",
                 "--input-ipc-server=" + self.socket_path, "--cache=yes",
                 "--demuxer-max-bytes=8MiB"] + self.extra_args
         logger.info("Запуск mpv: " + " ".join(args))
         try:
             self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL)
+                                          stderr=subprocess.PIPE)
+            threading.Thread(target=self._stderr_loop, args=(self._proc,), daemon=True).start()
         except FileNotFoundError:
             raise RuntimeError("Не найден mpv: " + ("положите mpv.exe в папку mpv рядом с Русланой"
                                                    if IS_WIN else "sudo apt install mpv"))
@@ -63,6 +68,20 @@ class MpvPlayer:
             raise RuntimeError("mpv не запустился (установлен ли пакет mpv?)")
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
+
+    def _stderr_loop(self, proc):
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode("utf-8", "replace").strip()
+            if line:
+                self.errors.append((time.time(), line))
+                logger.debug(f"mpv: {line}")
+
+    def last_error(self, since=0.0):
+        """Последнее сообщение mpv после момента since (time.time()) или ""."""
+        for t, line in reversed(self.errors):
+            if t >= since:
+                return line
+        return ""
 
     def _start_windows(self):
         for _ in range(50):
