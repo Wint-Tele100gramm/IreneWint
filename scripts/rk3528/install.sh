@@ -226,8 +226,10 @@ if ls ~/.config/systemd/user/irene*.service /etc/systemd/system/irene-*.service 
     rm -f ~/.config/systemd/user/"$u".service
   done
   systemctl --user daemon-reload
-  if [ -d ~/.config/irene ]; then
-    mkdir -p ~/.config/ruslana && cp -an ~/.config/irene/. ~/.config/ruslana/ && rm -rf ~/.config/irene
+  if [ -d ~/.config/irene ] && [ ! -e ~/.config/ruslana ]; then
+    mv ~/.config/irene ~/.config/ruslana
+  elif [ -d ~/.config/irene ]; then
+    cp -a -n ~/.config/irene/. ~/.config/ruslana/ 2>/dev/null; rm -rf ~/.config/irene
   fi
   # комнаты, группы и громкости snapserver
   if [ -d ~/.local/share/irene-snap ] && [ ! -e ~/.local/share/ruslana-snap ]; then
