@@ -316,10 +316,14 @@ class Player:
         self.track_started_at = time.time()
         return self.radio
 
-    def _radio_reconnect(self, radio, reason):
+    def _radio_reconnect(self, radio, reason, since=0.0):
         """Эфир оборвался или не открылся. Не открылся ни разу — сначала другие адреса станции (radio.alt()),
         потом переподключение через 2, 4, 8… с; после 6 неудач подряд — выключаем и пишем причину."""
         try:
+            time.sleep(0.3)                    # сообщение mpv о причине приходит чуть позже события
+            mpv_msg = self.mpv.last_error(since)
+            if mpv_msg:
+                reason = f"{reason}: {mpv_msg}" if reason else mpv_msg
             self._radio_fails += 1
             logger.warning(f"{self}: радио {radio.describe()} ({radio.url}) — {reason or 'поток оборвался'}")
             if not self._radio_loaded and hasattr(radio, "alt"):
@@ -470,11 +474,8 @@ class Player:
             if self._radio_reconnecting:
                 return                         # mpv шлёт по несколько событий — переподключаемся один раз
             self._radio_reconnecting = True
-            reason = ev.get("file_error") or ""
-            mpv_msg = self.mpv.last_error(self._radio_since)
-            if mpv_msg:
-                reason = f"{reason}: {mpv_msg}" if reason else mpv_msg
-            threading.Thread(target=self._radio_reconnect, args=(self.radio, reason), daemon=True).start()
+            threading.Thread(target=self._radio_reconnect, args=(self.radio, ev.get("file_error") or "",
+                                                                 self._radio_since), daemon=True).start()
             return
         if ev.get("event") == "end-file" and ev.get("reason") in ("eof", "error") and self.active:
             # следующий трек — в отдельном потоке, чтобы не блокировать чтение сокета mpv

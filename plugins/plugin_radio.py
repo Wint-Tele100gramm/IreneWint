@@ -229,6 +229,8 @@ class Channel:
         if g.search and not g.searched:
             g.searched = True
             st = _search_online(g.search)
+            if st is None:
+                logger.warning(f"Радио: в каталоге radio-browser не нашлось «{g.search}»")
             if st is not None and st.genres and st.genres[0].url not in g.urls:
                 g.urls.insert(0, st.genres[0].url)
                 return g.url
