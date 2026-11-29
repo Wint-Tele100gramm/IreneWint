@@ -55,7 +55,6 @@ PKGS="python3-venv bzip2 mpv socat alsa-utils libportaudio2 libsndfile1 pipewire
 [ $WITH_SNAP = 1 ] && PKGS="$PKGS snapserver snapclient"
 [ $WITH_DLNA = 1 ] && PKGS="$PKGS gmediarender gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio"
 [ $WITH_BT = 1 ] && PKGS="$PKGS bluez bluez-tools libspa-0.2-bluetooth"
-[ $LITE = 1 ] && PKGS="$PKGS zram-tools"
 sudo apt-get update || {
   echo "!! apt-get update завершился с ошибкой — проверьте зеркала в /etc/apt/sources.list*"
   echo "!! Если выше «пока не действителен» / «not valid yet» — на приставке неверное время: $(date '+%d.%m.%Y %H:%M')."
@@ -160,20 +159,47 @@ else
 fi
 
 if [ ! -s "$REPO/data/jokes.json" ]; then
-  echo "==> Анекдоты (Hugging Face igorktech/anekdots, несколько минут)"
-  "$REPO/.venv/bin/python" "$REPO/scripts/get_jokes.py" || echo "!! Анекдоты не скачались — повторите: .venv/bin/python scripts/get_jokes.py"
+  # файл датасета, скачанный в браузере (data/anekdots.json), get_jokes.py найдёт сам
+  echo "==> Анекдоты (Hugging Face igorktech/anekdots или data/anekdots.json, несколько минут)"
+  "$REPO/.venv/bin/python" "$REPO/scripts/get_jokes.py" || {
+    echo "!! Анекдоты не скачались. Установка продолжается — Руслана работает и без них."
+    echo "   Потом: положите скачанный файл в $REPO/data/anekdots.json и выполните"
+    echo "   .venv/bin/python scripts/get_jokes.py   (или HF_TOKEN=hf_... перед командой)"
+  }
 fi
 
 if [ $LITE = 1 ]; then
   echo "==> zram: сжатая подкачка в памяти (без неё при 1 ГБ систему может прибить OOM)"
-  if swapon --show=NAME --noheadings 2>/dev/null | grep -q zram; then
-    # в Armbian zram-подкачку обычно уже включает armbian-zram-config — второй zram не нужен
-    echo "    zram-подкачка уже работает: $(swapon --show=NAME,SIZE --noheadings | grep zram | tr -s ' ' | paste -sd ',')"
-    sudo systemctl disable --now zramswap >/dev/null 2>&1 || true
+  # Свой маленький сервис вместо zram-tools: тот берёт только /dev/zram0, а в Armbian zram0 часто уже занят
+  # (под /var/log или своей подкачкой) — и zramswap падает с «Device or resource busy».
+  sudo systemctl disable --now zramswap >/dev/null 2>&1 || true
+  sudo tee /usr/local/sbin/irene-zram-swap >/dev/null <<'ZRAM'
+#!/bin/sh
+# Подкачка в сжатой памяти (zram) для Русланы: на свободном устройстве zram, если zram-подкачки ещё нет.
+swapon --show=NAME --noheadings 2>/dev/null | grep -q zram && exit 0
+modprobe zram 2>/dev/null || true
+size=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) * 60 / 100 ))K
+dev=$(zramctl --find --size "$size" --algorithm zstd 2>/dev/null) || dev=$(zramctl --find --size "$size") || exit 1
+mkswap "$dev" >/dev/null && swapon -p 100 "$dev"
+ZRAM
+  sudo chmod 755 /usr/local/sbin/irene-zram-swap
+  sudo tee /etc/systemd/system/irene-zram.service >/dev/null <<'UNIT'
+[Unit]
+Description=Ruslana: zram swap
+After=local-fs.target armbian-zram-config.service armbian-ramlog.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/irene-zram-swap
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo systemctl daemon-reload
+  sudo systemctl enable irene-zram >/dev/null 2>&1 || true
+  if sudo systemctl restart irene-zram && swapon --show=NAME --noheadings | grep -q zram; then
+    echo "    zram-подкачка: $(swapon --show=NAME,SIZE --noheadings | grep zram | tr -s ' ' | paste -sd ',')"
   else
-    printf 'ALGO=zstd\nPERCENT=60\nPRIORITY=100\n' | sudo tee /etc/default/zramswap >/dev/null
-    sudo systemctl enable zramswap >/dev/null 2>&1 || true
-    sudo systemctl restart zramswap || echo "!! zramswap не запустился: journalctl -u zramswap -n 20"
+    echo "!! zram-подкачка не включилась: journalctl -u irene-zram -n 20 (Руслана работает и без неё, но тесно)"
   fi
 fi
 

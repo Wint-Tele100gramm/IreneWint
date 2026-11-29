@@ -18,6 +18,11 @@
     .venv/bin/python scripts/get_jokes.py --source rzhunemogu --normal 500 --adult 300
     .venv/bin/python scripts/get_jokes.py --source all        # оба источника вместе
     .venv/bin/python scripts/get_jokes.py --file data/anekdots.json   # файл, скачанный вручную
+    HF_TOKEN=hf_... .venv/bin/python scripts/get_jokes.py     # с токеном Hugging Face (если датасет просит вход)
+
+Датасет на Hugging Face помечен «Not-For-All-Audiences»: без входа его API иногда отвечает ошибкой 500. Тогда либо
+токен (huggingface.co → Settings → Access Tokens, тип Read; на странице датасета один раз нажать «Agree»), либо
+файл, скачанный в браузере, в data/anekdots.json — install.sh и этот скрипт возьмут его сами.
 """
 
 import argparse
@@ -37,7 +42,8 @@ OUT = os.path.join(ROOT, "data", "jokes.json")
 
 HF_API = "https://datasets-server.huggingface.co"
 HF_DATASET = "igorktech/anekdots"
-RZH_URL = "http://rzhunemogu.ru/RandJSON.aspx"
+RZH_URLS = ("https://rzhunemogu.ru/RandJSON.aspx", "http://rzhunemogu.ru/RandJSON.aspx")
+LOCAL_FILES = ("anekdots.json", "anekdots.jsonl", "anekdots.json.gz", "anekdots.jsonl.gz")
 UA = {"User-Agent": "RuslanaVoiceAssistant/1.0 (jokes downloader)"}
 
 
@@ -117,7 +123,13 @@ def _get_json(url, params=None, tries=5):
     delay = 2.0
     for n in range(tries):
         try:
-            r = requests.get(url, params=params, headers=UA, timeout=90)
+            headers = dict(UA)
+            if os.environ.get("HF_TOKEN"):
+                headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"]
+            r = requests.get(url, params=params, headers=headers, timeout=90)
+            if r.status_code in (401, 403):
+                raise SystemExit(f"!! Hugging Face: HTTP {r.status_code} — нужен вход: HF_TOKEN=… и «Agree» на странице "
+                                 f"датасета huggingface.co/datasets/{HF_DATASET}")
             if r.status_code == 429 or r.status_code >= 500:
                 raise requests.HTTPError(f"HTTP {r.status_code}")
             r.raise_for_status()
@@ -169,20 +181,38 @@ def from_hf(pools, want, max_rows):
 # ---------------------------------------------------------------- rzhunemogu.ru
 def from_rzhunemogu(pools, want):
     print("==> rzhunemogu.ru (случайные анекдоты)")
+    urls = list(RZH_URLS)
     for kind, ctype in (("normal", 1), ("adult", 11)):
-        misses, got0 = 0, len(pools[kind])
+        misses, got0, empty = 0, len(pools[kind]), 0
         while len(pools[kind]) < want[kind] and misses < 200:
             try:
-                r = requests.get(RZH_URL, params={"CType": ctype}, headers=UA, timeout=15)
+                r = requests.get(urls[0], params={"CType": ctype}, headers=UA, timeout=15)
                 raw = r.content.decode("cp1251", errors="replace")
                 # JSON у них бывает с неэкранированными переводами строк — разбираем сами
                 m = re.search(r'"content"\s*:\s*"(.*)"\s*}', raw, re.S)
                 text = clean(m.group(1).replace('\\"', '"')) if m else ""
             except Exception as e:
-                print(f"\n   ошибка: {e}")
+                print(f"\n   ошибка ({urls[0]}): {e}")
+                if len(urls) > 1:
+                    urls.pop(0)                # https не работает — пробуем http
+                    continue
                 misses += 5
                 time.sleep(2)
                 continue
+            if not m:
+                # сайт ответил не анекдотом (заглушка провайдера, капча, переезд) — показываем, что пришло
+                empty += 1
+                if empty == 1 and len(urls) > 1:
+                    urls.pop(0)
+                    continue
+                if empty >= 5:
+                    sample = re.sub(r"\s+", " ", raw[:160])
+                    print(f"\n!! rzhunemogu.ru отвечает не анекдотами: HTTP {r.status_code}, "
+                          f"{r.headers.get('Content-Type', '?')}: {sample!r}")
+                    return
+                time.sleep(1)
+                continue
+            empty = 0
             before = len(pools["normal"]) + len(pools["adult"])
             add(pools, want, text, adult_hint=(ctype == 11))
             misses = 0 if len(pools["normal"]) + len(pools["adult"]) > before else misses + 1
@@ -446,6 +476,14 @@ def main():
     pools = {"normal": [], "adult": []}
     want = {"normal": a.normal, "adult": a.adult}
     sources = []
+    if not a.file:
+        # файл датасета, скачанный в браузере и положенный в data/, — без сети и Hugging Face
+        for name in LOCAL_FILES:
+            path = os.path.join(ROOT, "data", name)
+            if os.path.isfile(path):
+                print(f"==> Нашёлся скачанный файл data/{name} — беру анекдоты из него")
+                a.file = path
+                break
     if a.file:
         if not os.path.isfile(a.file):
             print(f"!! Нет файла {a.file}")
@@ -463,7 +501,11 @@ def main():
         sources.append("rzhunemogu.ru")
     if not pools["normal"] and not pools["adult"]:
         print("!! Ничего не набралось: " + ("в файле нет подходящих анекдотов (нужно поле text)" if a.file
-                                            else "проверьте интернет на приставке"))
+                                            else "Hugging Face и rzhunemogu.ru недоступны с приставки"))
+        if not a.file:
+            print(f"   Скачайте файл датасета в браузере (huggingface.co/datasets/{HF_DATASET} → Files) и положите его\n"
+                  f"   в data/anekdots.json, затем снова: .venv/bin/python scripts/get_jokes.py\n"
+                  f"   или с токеном: HF_TOKEN=hf_... .venv/bin/python scripts/get_jokes.py")
         return 1
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     data = {"generated": datetime.datetime.now().isoformat(timespec="seconds"), "sources": sources,
