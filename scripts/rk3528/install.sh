@@ -198,7 +198,7 @@ if [ -e ~/.config/systemd/user/irene-airplay.service ]; then
 fi
 
 if [ $WITH_SNAP = 1 ] && command -v snapserver >/dev/null; then
-  echo "==> Мультирум: snapserver (две линии музыки) и snapclient для динамика приставки"
+  echo "==> Мультирум: snapserver (три линии музыки) и snapclient для динамика приставки"
   # системный snapserver из пакета не нужен: наш работает от пользователя, чтобы плеер писал в его fifo
   sudo systemctl disable --now snapserver snapclient 2>/dev/null || true
   SNAP_RUN="/run/user/$(id -u)/irene-snap"

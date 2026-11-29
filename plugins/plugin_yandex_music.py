@@ -1,8 +1,9 @@
 # Яндекс Музыка: "Моя волна", поиск песен/исполнителей/альбомов/плейлистов, управление плеером, мультирум.
 # Воспроизведение — mpv (sudo apt install mpv), API — библиотека yandex-music (MarshalX).
 #
-# Мультирум (Snapcast, ставит scripts/rk3528/install.sh): две независимые линии музыки — например, у вас в комнате
-# одна, у жены в своей другая. Музыка включается там, где сказана команда; другие комнаты можно добавить к ней.
+# Мультирум (Snapcast, ставит scripts/rk3528/install.sh): три независимые линии музыки — например, у вас в комнате
+# одна, у жены в своей другая, у детей третья. Музыка включается там, где сказана команда; другие комнаты можно
+# добавить к ней. Этот же плеер играет интернет-радио (plugin_radio): линии, комнаты, пауза, громкость — общие.
 # Комнаты — клиенты ESP32 (прошивка 3.1+) и динамик приставки. Без snapserver (Windows) музыка играет на этом компьютере.
 #
 # Токен: веб-интерфейс → Настройки → Яндекс Музыка, или  python scripts/rk3528/yandex_token.py
@@ -48,7 +49,7 @@ _duck = {"saved": None, "until": 0.0}   # громкость до приглуш
 def start(core: VACore):
     manifest = {
         "name": "Яндекс Музыка",
-        "version": "2.0",
+        "version": "2.1",
         "require_online": True,
         "description": "Музыка из Яндекс Музыки через mpv, мультирум через Snapcast.\n"
                        "Команды: включи музыку|мою волну [на кухне|везде], поставь <песню>, "
@@ -116,9 +117,20 @@ def start_with_options(core: VACore, manifest: dict):
     core.music_status = status_for_ui
     core.music_assign = ui_assign
     core.music_line_here = line_here
+    # для plugin_radio: тот же плеер, линии и комнаты
+    core.music_start = _start
+    core.music_target_player = _target_player
     _install_ducking(core)
+    if getattr(core, "radio_enabled", False):
+        # «включи радио» — интернет-радио (plugin_radio), а не «Моя волна»
+        cmds = manifest["commands"]
+        for key in list(cmds):
+            words = [w for w in key.split("|") if w != "включи радио"]
+            if len(words) != len(key.split("|")):
+                cmds["|".join(words)] = cmds.pop(key)
     if not _options.get("token"):
         print("plugin_yandex_music: не задан token — войдите в Яндекс в веб-интерфейсе (Настройки)")
+    return manifest
 
 
 # ---------------- линии музыки ----------------
@@ -217,6 +229,8 @@ class Player:
         self.index = -1
         self.station = None      # для потоковых станций (Моя волна, радио по треку)
         self.station_name = ""
+        self.radio = None        # интернет-радио (plugin_radio): .url, .describe(), .step(±1)
+        self._radio_fails = 0
         self.batch_id = None
         self.track_started_at = 0.0
         self.active = False      # что-то играет или на паузе
@@ -256,6 +270,9 @@ class Player:
         return bool(self.mpv.get("pause", False))
 
     def set_pause(self, on):
+        if self.radio is not None and not on and self.paused():
+            self._play_radio()                 # эфир после паузы — с текущего момента, а не с места паузы
+            return
         self.mpv.set("pause", bool(on))
 
     def _stream_url(self, track):
@@ -266,12 +283,54 @@ class Player:
         return infos[0].get_direct_link()
 
     # --- запуск источников ---
+    def play_radio(self, source):
+        """Интернет-радио: source — канал станции (plugin_radio). Возвращает source или None."""
+        with self.lock:
+            self._finish_feedback(skip=True)
+            self.queue, self.index, self.station, self.station_name = [], -1, None, ""
+            self.radio = source
+            self._radio_fails = 0
+            return self._play_radio()
+
+    def _play_radio(self):
+        self.last_error = ""
+        try:
+            self.mpv.load(self.radio.url)
+            self.mpv.set("pause", False)
+        except Exception as e:
+            logger.warning(f"Не удалось включить радио {self.radio.describe()}: {e}")
+            self.last_error = str(e)
+            self.active = False
+            return None
+        if _mr is not None:
+            try:
+                _set_muted(_mr.rooms_of(self.stream), False)
+            except Exception as e:
+                logger.debug(e)
+        self.active = True
+        self.track_started_at = time.time()
+        return self.radio
+
+    def _radio_reconnect(self, radio):
+        """Эфир оборвался: переподключаемся через 2, 4, 8… с; после 6 неудач подряд — выключаем."""
+        self._radio_fails += 1
+        if self._radio_fails > 6:
+            logger.warning(f"{self}: радио {radio.describe()} не отвечает — выключаю")
+            self.stop()
+            return
+        time.sleep(min(30, 2 ** self._radio_fails))
+        with self.lock:
+            if self.radio is radio and self.active and not self.paused():
+                logger.info(f"{self}: переподключаю радио {radio.describe()} (попытка {self._radio_fails})")
+                self._play_radio()
+
     def play_list(self, tracks, shuffle=False, name=""):
         tracks = [t for t in tracks if t is not None and getattr(t, "available", True) is not False]
         if shuffle:
             random.shuffle(tracks)
         with self.lock:
             self._finish_feedback(skip=True)
+            self.radio = None
             self.station, self.batch_id, self.station_name = None, None, name
             self.queue, self.index = tracks, -1
         return self.next(feedback=False)
@@ -279,6 +338,7 @@ class Player:
     def play_station(self, station, name=""):
         with self.lock:
             self._finish_feedback(skip=True)
+            self.radio = None
             self.station, self.queue, self.index, self.station_name = station, [], -1, name
             self._fetch_station(first=True)
         return self.next(feedback=False)
@@ -287,6 +347,7 @@ class Player:
         """Найденная песня, а после неё — похожие."""
         with self.lock:
             self._finish_feedback(skip=True)
+            self.radio = None
             self.station, self.station_name = f"track:{track.id}", ""
             self.queue, self.index = [track], -1
             try:
@@ -311,6 +372,8 @@ class Player:
     # --- навигация ---
     def next(self, feedback=True, skipped=True):
         with self.lock:
+            if self.radio is not None:         # у радио «дальше» — следующий жанр станции
+                return self._play_radio() if self.radio.step(+1) else None
             if feedback:
                 self._finish_feedback(skip=skipped)
             if self.station and self.index + 2 >= len(self.queue):
@@ -323,6 +386,8 @@ class Player:
 
     def prev(self):
         with self.lock:
+            if self.radio is not None:
+                return self._play_radio() if self.radio.step(-1) else None
             if self.index <= 0:
                 self.mpv.command("seek", 0, "absolute")
                 return self.current
@@ -373,6 +438,15 @@ class Player:
             _bg(_api().rotor_station_feedback_track_finished, self.station, self.current.id, played, self.batch_id)
 
     def _on_mpv_event(self, ev):
+        if ev.get("event") == "file-loaded" and self.radio is not None:
+            # эфир пошёл — сбрасываем счётчик неудач чуть позже (обрыв в первые секунды — тоже неудача)
+            radio = self.radio
+            threading.Timer(20, lambda: setattr(self, "_radio_fails", 0) if self.radio is radio and self.active
+                            else None).start()
+        if ev.get("event") == "end-file" and ev.get("reason") in ("eof", "error") and self.active \
+                and self.radio is not None:
+            threading.Thread(target=self._radio_reconnect, args=(self.radio,), daemon=True).start()
+            return
         if ev.get("event") == "end-file" and ev.get("reason") in ("eof", "error") and self.active:
             # следующий трек — в отдельном потоке, чтобы не блокировать чтение сокета mpv
             threading.Thread(target=self.next, kwargs={"feedback": True, "skipped": False}, daemon=True).start()
@@ -383,10 +457,20 @@ class Player:
                 self._finish_feedback(skip=True)
             self.active = False
             self.queue, self.index, self.station, self.station_name = [], -1, None, ""
+            self.radio = None
             if self.mpv._proc is not None:
                 self.mpv.stop()
 
     def describe(self):
+        if self.radio is not None:
+            what = self.radio.describe()
+            try:
+                meta = self.mpv.get("metadata") or {}
+                title = meta.get("icy-title") or meta.get("StreamTitle") or ""
+            except Exception:
+                title = ""
+            title = title.strip(" -")
+            return f"{what}: {title}" if title and len(title) < 120 else what
         t = self.current
         if t is None:
             return self.station_name or ""
@@ -552,11 +636,11 @@ def _pick_player(core, rooms):
             if p.active:
                 p.stop()
             return p, None
-    # 3. обе заняты: заменяем музыку этой комнаты (её слушают вместе — значит, и менять вместе)
+    # 3. все заняты: заменяем музыку этой комнаты (её слушают вместе — значит, и менять вместе)
     p = _player_of_room(here)
     if p is not None and p.active and here in rooms:
         return p, None
-    return None, ("Обе линии музыки заняты: " + _where_text(core) +
+    return None, ("Все линии музыки заняты: " + _where_text(core) +
                   ". Скажите, например: как на кухне — и комната подключится к той музыке, "
                   "или выключите музыку в одной из комнат")
 
@@ -662,9 +746,9 @@ def _install_ducking(core):
 
 # ---------------- обработка команд ----------------
 
-def _run(core, func, *args, announce=None):
+def _run(core, func, *args, announce=None, need_token=True):
     """Выполняет запрос к API в фоне, чтобы распознавание не подвисало."""
-    if not _options.get("token"):
+    if need_token and not _options.get("token"):
         core.say("Яндекс Музыка не настроена. Войдите в Яндекс в веб-интерфейсе")
         return
     room = getattr(core, "current_room", None)
@@ -691,9 +775,10 @@ def _run(core, func, *args, announce=None):
     threading.Thread(target=worker, daemon=True).start()
 
 
-def _start(core, phrase, starter, announce):
+def _start(core, phrase, starter, announce, need_token=True):
     """Новая музыка: в комнатах из фразы или там, где сказана команда.
-    starter(player, остаток_фразы) запускает воспроизведение и возвращает трек/объект для announce."""
+    starter(player, остаток_фразы) запускает воспроизведение и возвращает трек/объект для announce.
+    need_token=False — источник не из Яндекса (интернет-радио)."""
     rooms, rest = _parse_rooms(core, phrase)
     player, refusal = _pick_player(core, rooms)
     if player is None:
@@ -720,12 +805,15 @@ def _start(core, phrase, starter, announce):
         warn = _no_player_text(core, missing)
         return f"{t}. {warn}" if warn else t
 
-    _run(core, go, announce=text)
+    _run(core, go, announce=text, need_token=need_token)
 
 
 def music_try_handle(core, action, phrase):
     """Хук для общих команд 'включи ...'/'выключи ...' из plugin_homeassistant. True — команда обработана."""
     p = phrase.lower().strip()
+    radio = getattr(core, "radio_try_handle", None)
+    if action == "on" and radio is not None and radio(core, p):
+        return True                                  # «включи радио рекорд», «включи зайцев рок»
     if action == "off":
         m = re.match(r"^(всю музыку|музык\w*|плеер|песн\w*|волн\w*|радио|трек)\b", p)
         if m:
@@ -883,15 +971,23 @@ def cmd_resume(core: VACore, phrase: str):
         cmd_wave(core, "")
 
 
+def _radio_step_text(res):
+    return f"Включаю {res.describe()}" if res is not None else "Других жанров у этой станции нет"
+
+
 def cmd_next(core: VACore, phrase: str):
     p = _target_player(core)
-    if p:
+    if p and getattr(p, "radio", None) is not None:
+        _run(core, p.next, announce=_radio_step_text, need_token=False)
+    elif p:
         _run(core, p.next)
 
 
 def cmd_prev(core: VACore, phrase: str):
     p = _target_player(core)
-    if p:
+    if p and getattr(p, "radio", None) is not None:
+        _run(core, p.prev, announce=_radio_step_text, need_token=False)
+    elif p:
         _run(core, p.prev)
 
 
@@ -1094,7 +1190,7 @@ def cmd_what(core: VACore, phrase: str):
 
 def cmd_like(core: VACore, phrase: str):
     p = _target_player(core)
-    if p is not None and not isinstance(p, Player):
+    if p is not None and (not isinstance(p, Player) or p.radio is not None):
         core.say("Лайк ставится только в Яндекс Музыке")
         return
     t = p.current if p else None
@@ -1106,6 +1202,9 @@ def cmd_like(core: VACore, phrase: str):
 
 def cmd_dislike(core: VACore, phrase: str):
     p = _target_player(core)
+    if p is not None and isinstance(p, Player) and p.radio is not None:
+        cmd_next(core, phrase)                       # «не нравится» на радио — следующий жанр
+        return
     if p is not None and not isinstance(p, Player):
         return
     t = p.current if p else None
