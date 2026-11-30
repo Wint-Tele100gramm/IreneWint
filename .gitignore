@@ -25,3 +25,4 @@ __pycache__/
 /hardware/gen/_routed_state.json
 hardware/gen/gnd_links.json
 /wakeword_test
+linux_client/wake/ruslana_wake
