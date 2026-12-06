@@ -22,6 +22,7 @@ import requests
 from vacore import VACore, DialogTimeout
 from utils.ru_words_to_num import extract_number
 from utils.cmd_route import delegate_longer_command
+from utils import morph
 
 modname = os.path.basename(__file__)[:-3]
 logger = logging.getLogger(__name__)
@@ -139,19 +140,9 @@ def _call_service(core, domain: str, service: str, entity_ids, extra=None):
     return _api(core, "POST", f"services/{domain}/{service}", data)
 
 
-_ENDINGS = sorted(["ами", "ями", "ого", "его", "ому", "ему", "ыми", "ими", "ая", "яя", "ой", "ей", "ий", "ый",
-                   "ую", "юю", "ое", "ее", "ом", "ем", "ым", "им", "ых", "их", "ах", "ях", "ам", "ям", "ов", "ев",
-                   "а", "я", "у", "ю", "е", "ы", "и", "о", "ь"], key=len, reverse=True)
-
-
 def _stem(word: str) -> str:
-    # простой стемминг для падежей: "кухне"/"кухня" -> "кухн", "мокрой"/"мокрая" -> "мокр"
-    word = word.lower().replace("ё", "е")
-    for end in _ENDINGS:
-        if word.endswith(end) and len(word) - len(end) >= 3:
-            word = word[:-len(end)]
-            break
-    return word[:5]
+    # ключ слова для сравнения: "кухне"/"кухня" -> "кухн", "окон"/"окно" -> "окн" (utils/morph.py)
+    return morph.stem(word)
 
 
 def _similar(a: str, b: str) -> float:

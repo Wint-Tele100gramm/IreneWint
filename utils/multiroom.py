@@ -14,6 +14,8 @@ import socket
 import threading
 import time
 
+from utils import morph
+
 logger = logging.getLogger(__name__)
 
 IDLE_STREAM = "idle"
@@ -208,20 +210,13 @@ class MultiRoom:
 
 # ---------------- комнаты в речи: «на кухне», «в сухой зоне», «везде» ----------------
 
-_ENDINGS = sorted(["ая", "яя", "ой", "ей", "ую", "юю", "ом", "ем", "ые", "ие", "ых", "их", "ым", "им", "ого", "его",
-                   "ах", "ях", "ам", "ям", "ами", "ями", "е", "и", "у", "ю", "а", "я", "о", "ы"], key=len, reverse=True)
 EVERYWHERE = re.compile(r"\b(везде|повсюду|во всех комнатах|по всему дому|по всем комнатам|во всём доме|во всем доме)\b")
 HERE = re.compile(r"\b(здесь|тут|в этой комнате|сюда)\b")
 _PREP = r"(?:на|в|во|к|ко|из|для|у)"
 
 
 def stem(word):
-    word = word.lower().replace("ё", "е")
-    for end in _ENDINGS:
-        if word.endswith(end) and len(word) - len(end) >= 3:
-            word = word[:-len(end)]
-            break
-    return word[:5]
+    return morph.stem(word)      # "кухне"/"кухня" -> "кухн" (utils/morph.py)
 
 
 def find_rooms(phrase, rooms):

@@ -13,6 +13,10 @@ PySocks>=1.7          # прокси socks5 для нейросети Gemini (pl
 # Распознавание речи (офлайн): потоковая модель Vosk через sherpa-onnx
 sherpa-onnx>=1.12
 
+# Формы слов: «включите свет» = «включи свет», «окон» = «окно» (utils/morph.py; ~15–20 МБ памяти, чистый Python).
+# Без него всё работает по-старому; выключить, не удаляя: options/plugin_fuzzy.json, "morph": false
+pymorphy3>=2.0
+
 # Запись и воспроизведение звука
 sounddevice>=0.5
 soundfile>=0.12
