@@ -17,6 +17,13 @@
   4. Замер:  .venv/bin/python scripts/speaker_bench.py
      (папка с записями — data/voices/<имя>/*.wav; можно указать другую: --voices ПАПКА)
 
+Или целиком на ноутбуке/компьютере (Windows, Linux, macOS) с его микрофоном:
+     pip install sherpa-onnx numpy sounddevice
+     python scripts/speaker_bench.py --record Ксения       (и так для каждого: 14 фраз с подсказками)
+     python scripts/speaker_bench.py
+  Модели — из get_speaker_model.sh, или скачать два файла .onnx (адреса там же) в models/speaker/.
+  Память и скорость тогда — ноутбука, а не приставки; качество узнавания — для этого микрофона.
+
 Отчёт сохраняется в data/voices/bench.json — пришлите его вместе с выводом.
 """
 
@@ -97,6 +104,48 @@ def collect(name, voices):
     print(f"{name}: перенесено {len(files)} записей, всего {total} ({dst})")
     if total < 5:
         print("  Мало: для замера нужно хотя бы 5 фраз на человека, лучше 10–15")
+
+
+PROMPTS = [  # (текст, секунд записи): короткие команды, как обычно, и несколько длинных фраз
+    ("включи свет", 3), ("который час", 3), ("включи радио", 3), ("какая погода завтра", 3), ("стоп", 2),
+    ("поставь таймер на пять минут", 4), ("выключи музыку на кухне", 4), ("расскажи анекдот", 3),
+    ("сделай погромче", 3), ("включи мою волну", 3),
+    ("почему небо голубое, а закат бывает красным", 6), ("напомни мне завтра утром купить хлеб и молоко", 6),
+    ("расскажи, какая погода будет в выходные и стоит ли брать зонт", 7),
+    ("включи на кухне свет, а в спальне закрой шторы", 6)]
+
+
+def record(name, voices, device):
+    try:
+        import sounddevice as sd
+    except ImportError:
+        sys.exit("Нужен sounddevice: pip install sounddevice")
+    if device == "list":
+        print(sd.query_devices())
+        return
+    dev = int(device) if device and device.isdigit() else (device or None)
+    dst = os.path.join(voices, name)
+    os.makedirs(dst, exist_ok=True)
+    print(f"Запись голоса: {name}. Микрофон: {sd.query_devices(dev, 'input')['name']}")
+    print("Говорите обычно, с того места, откуда будете говорить с Русланой. Enter — запись, «п» + Enter — пропустить.\n")
+    for i, (text, sec) in enumerate(PROMPTS, 1):
+        if input(f"{i:2}/{len(PROMPTS)}  «{text}»  [Enter] ").strip().lower().startswith("п"):
+            continue
+        a = sd.rec(int(sec * 16000), samplerate=16000, channels=1, dtype="int16", device=dev)
+        for left in range(sec, 0, -1):
+            print(f"\r    говорите… {left} ", end="", flush=True)
+            time.sleep(1)
+        sd.wait()
+        peak = int(np.abs(a).max())
+        path = os.path.join(dst, f"{time.strftime('%Y%m%d-%H%M%S')}_{i:02}.wav")
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(a.tobytes())
+        note = "  — очень тихо, ближе к микрофону?" if peak < 1500 else ("  — перегруз" if peak >= 32000 else "")
+        print(f"\r    записано ({os.path.basename(path)}, пик {peak}){note}")
+    print(f"\nГотово: {len(glob.glob(os.path.join(dst, '*.wav')))} записей в {dst}")
 
 
 def cosine_matrix(test, enroll):
@@ -214,11 +263,16 @@ def main():
     ap = argparse.ArgumentParser(description="Замер узнавания по голосу (sherpa-onnx, CAM++)")
     ap.add_argument("--voices", default=os.path.join(REPO, "data", "voices"), help="папка: <имя>/*.wav")
     ap.add_argument("--collect", metavar="ИМЯ", help="перенести сохранённые фразы в папку этого человека")
+    ap.add_argument("--record", metavar="ИМЯ", help="записать фразы этого человека с микрофона компьютера")
+    ap.add_argument("--device", help="микрофон для --record: номер или часть имени; list — список")
     ap.add_argument("--model", action="append", help="файл модели (можно несколько); по умолчанию обе CAM++")
     ap.add_argument("--threads", type=int, default=1)
     a = ap.parse_args()
     if a.collect:
         collect(a.collect, a.voices)
+        return
+    if a.record or a.device == "list":
+        record(a.record or "", a.voices, a.device)
         return
 
     people = {}
@@ -247,7 +301,9 @@ def main():
         print(f"  {p:12} {len(recs):3} фраз, {min(d):.1f}–{max(d):.1f} с, в среднем {np.mean(d):.1f} с")
 
     models = a.model or [os.path.join(MODELS, m) for m in DEFAULT_MODELS]
-    report = {"people": {p: len(r) for p, r in people.items()}, "cpu": os.uname().machine, "models": []}
+    import platform
+    report = {"people": {p: len(r) for p, r in people.items()}, "cpu": platform.machine(),
+              "system": platform.platform(), "models": []}
     for m in models:
         if not os.path.isfile(m):
             print(f"\nНет модели {m}: bash scripts/rk3528/get_speaker_model.sh")
@@ -255,8 +311,9 @@ def main():
         print(f"\n== {os.path.basename(m)}")
         r = bench_model(m, people, a.threads)
         report["models"].append(r)
-        print(f"Вектор {r['dim']}, загрузка {r['load_s']} с, память модели +{r['rss_model_mb']:.0f} МБ "
-              f"(процесс {r['rss_peak_mb']:.0f} МБ), {r['ms_per_audio_s']:.0f} мс на секунду речи "
+        mem = (f"память модели +{r['rss_model_mb']:.0f} МБ (процесс {r['rss_peak_mb']:.0f} МБ)"
+               if r["rss_peak_mb"] else "память — только на Linux")
+        print(f"Вектор {r['dim']}, загрузка {r['load_s']} с, {mem}, {r['ms_per_audio_s']:.0f} мс на секунду речи "
               f"({a.threads} поток)")
         print(f"{'речь':>6} {'фраз':>5} {'узнано':>7} {'EER':>6} {'порог EER':>10} {'порог 1%':>9} "
               f"{'свой':>6} {'чужой':>6} {'чужой max':>9}")
