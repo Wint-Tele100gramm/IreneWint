@@ -15,6 +15,7 @@
 //         на сервер только команду после него
 //  - 3.7: скетч RuslanaClient, метка RUSLANA_FW, сетевое имя ruslana-<комната>; настройки из прежней прошивки
 //         переносятся сами при первом запуске
+//  - 3.7.1: новый драйвер I2S (driver/i2s_std.h) — собирается и ядром Arduino ESP32 4.x, где старого нет
 //
 // Протокол описан в начале runva_rooms.py.
 //
@@ -41,9 +42,13 @@
 #include <new>
 #include <freertos/stream_buffer.h>
 #include "esp_timer.h"
-#include "driver/i2s.h"
-#include "driver/gpio.h"
 #include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 5
+#include "driver/i2s_std.h"   // ядро Arduino 3.x/4.x (ESP-IDF 5/6): в 4.x старого драйвера driver/i2s.h больше нет
+#else
+#include "driver/i2s.h"       // ядро Arduino 2.x (ESP-IDF 4)
+#endif
+#include "driver/gpio.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
 #include "config.h"
@@ -51,15 +56,6 @@
 #include "mic_aec.h"
 #if WAKE_WORD
 #include "wake_word.h"       // слово активации на клиенте: модель microWakeWord (нужна библиотека Chirale_TensorFlowLite)
-#endif
-
-// в ESP-IDF 5 (ядро Arduino 3.x) поля DMA переименованы, старые имена оставлены как устаревшие
-#if ESP_IDF_VERSION_MAJOR >= 5
-  #define I2S_DMA_COUNT dma_desc_num
-  #define I2S_DMA_LEN   dma_frame_num
-#else
-  #define I2S_DMA_COUNT dma_buf_count
-  #define I2S_DMA_LEN   dma_buf_len
 #endif
 
 #define MIC_PORT I2S_NUM_0
@@ -443,6 +439,80 @@ void checkResetButton() {
 }
 
 // ---------------- I2S ----------------
+// Микрофон: шина 0, 32-битные слоты, оба (L и R). Усилитель: шина 1, 16 бит, стерео.
+// ESP-IDF 5/6 — драйвер i2s_std (каналы), ESP-IDF 4 — прежний driver/i2s.h; снаружи одинаково: micRead/ampWrite.
+
+// Помехоустойчивость шины микрофона:
+//  - SD подтягиваем к земле (так требует даташит INMP441: в чужом слоте выход микрофона отключён, и
+//    «висящая» линия ловит наводки);
+//  - тактовые линии — с минимальной силой выхода: фронты мягче, меньше «звона» на проводах,
+//    из-за которого микрофон видит лишние такты и отдаёт битые отсчёты (щелчки).
+static void micPinsQuiet() {
+  gpio_pulldown_en((gpio_num_t)MIC_SD);
+  gpio_set_drive_capability((gpio_num_t)MIC_SCK, GPIO_DRIVE_CAP_0);
+  gpio_set_drive_capability((gpio_num_t)MIC_WS, GPIO_DRIVE_CAP_0);
+}
+
+// мягкие фронты на линиях усилителя: меньше помех соседним проводам микрофона
+static void ampPinsQuiet() {
+  gpio_set_drive_capability((gpio_num_t)AMP_BCLK, GPIO_DRIVE_CAP_0);
+  gpio_set_drive_capability((gpio_num_t)AMP_LRC, GPIO_DRIVE_CAP_0);
+  gpio_set_drive_capability((gpio_num_t)AMP_DIN, GPIO_DRIVE_CAP_0);
+}
+
+#if ESP_IDF_VERSION_MAJOR >= 5
+static i2s_chan_handle_t micRx = nullptr, ampTx = nullptr;
+
+void setupMic() {
+  i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(MIC_PORT, I2S_ROLE_MASTER);
+  cc.dma_desc_num = 8;
+  cc.dma_frame_num = FRAME;
+  ESP_ERROR_CHECK(i2s_new_channel(&cc, NULL, &micRx));
+  i2s_std_config_t sc = {};
+  sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE);
+  // читаем оба слота: пустой слот даёт тишину с редкими щелчками — живой выбирается автоматически,
+  // а с двумя микрофонами (L/R) берутся оба
+  sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  sc.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  sc.gpio_cfg.bclk = (gpio_num_t)MIC_SCK;
+  sc.gpio_cfg.ws = (gpio_num_t)MIC_WS;
+  sc.gpio_cfg.dout = I2S_GPIO_UNUSED;
+  sc.gpio_cfg.din = (gpio_num_t)MIC_SD;
+  ESP_ERROR_CHECK(i2s_channel_init_std_mode(micRx, &sc));
+  ESP_ERROR_CHECK(i2s_channel_enable(micRx));
+  micPinsQuiet();
+}
+
+void setupAmp() {
+  i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(AMP_PORT, I2S_ROLE_MASTER);
+  // небольшие буферы: задержка вывода известна точно (синхронизация музыки между комнатами)
+  cc.dma_desc_num = AMP_DMA_BUFS;
+  cc.dma_frame_num = BLOCK;
+  cc.auto_clear = true;                            // при нехватке данных — тишина, а не треск
+  ESP_ERROR_CHECK(i2s_new_channel(&cc, &ampTx, NULL));
+  i2s_std_config_t sc = {};
+  sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AMP_RATE);
+  sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);  // моно — в оба канала
+  sc.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  sc.gpio_cfg.bclk = (gpio_num_t)AMP_BCLK;
+  sc.gpio_cfg.ws = (gpio_num_t)AMP_LRC;
+  sc.gpio_cfg.dout = (gpio_num_t)AMP_DIN;
+  sc.gpio_cfg.din = I2S_GPIO_UNUSED;
+  ESP_ERROR_CHECK(i2s_channel_init_std_mode(ampTx, &sc));
+  ESP_ERROR_CHECK(i2s_channel_enable(ampTx));      // буферы DMA пустые и чистятся сами — сразу тишина
+  ampPinsQuiet();
+}
+
+static inline esp_err_t micRead(void* buf, size_t len, size_t* got, uint32_t timeoutMs) {
+  return i2s_channel_read(micRx, buf, len, got, timeoutMs);
+}
+
+static inline void ampWrite(const void* buf, size_t len) {
+  size_t written;
+  i2s_channel_write(ampTx, buf, len, &written, portMAX_DELAY);
+}
+#else
+// в ESP-IDF 4 поля DMA называются dma_buf_count/dma_buf_len
 void setupMic() {
   i2s_config_t c = {};
   c.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
@@ -453,8 +523,8 @@ void setupMic() {
   c.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   c.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   c.intr_alloc_flags = 0;
-  c.I2S_DMA_COUNT = 8;
-  c.I2S_DMA_LEN = FRAME;
+  c.dma_buf_count = 8;
+  c.dma_buf_len = FRAME;
   c.use_apll = false;
   ESP_ERROR_CHECK(i2s_driver_install(MIC_PORT, &c, 0, NULL));
   i2s_pin_config_t p = {};
@@ -464,14 +534,7 @@ void setupMic() {
   p.data_out_num = I2S_PIN_NO_CHANGE;
   p.data_in_num = MIC_SD;
   ESP_ERROR_CHECK(i2s_set_pin(MIC_PORT, &p));
-  // Помехоустойчивость шины микрофона:
-  //  - SD подтягиваем к земле (так требует даташит INMP441: в чужом слоте выход микрофона отключён, и
-  //    «висящая» линия ловит наводки);
-  //  - тактовые линии — с минимальной силой выхода: фронты мягче, меньше «звона» на проводах,
-  //    из-за которого микрофон видит лишние такты и отдаёт битые отсчёты (щелчки).
-  gpio_pulldown_en((gpio_num_t)MIC_SD);
-  gpio_set_drive_capability((gpio_num_t)MIC_SCK, GPIO_DRIVE_CAP_0);
-  gpio_set_drive_capability((gpio_num_t)MIC_WS, GPIO_DRIVE_CAP_0);
+  micPinsQuiet();
 }
 
 void setupAmp() {
@@ -482,11 +545,10 @@ void setupAmp() {
   c.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;   // моно дублируем в оба канала
   c.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   c.intr_alloc_flags = 0;
-  // небольшие буферы: задержка вывода известна точно (синхронизация музыки между комнатами)
-  c.I2S_DMA_COUNT = AMP_DMA_BUFS;
-  c.I2S_DMA_LEN = BLOCK;
+  c.dma_buf_count = AMP_DMA_BUFS;
+  c.dma_buf_len = BLOCK;
   c.use_apll = false;
-  c.tx_desc_auto_clear = true;                     // при нехватке данных — тишина, а не треск
+  c.tx_desc_auto_clear = true;
   ESP_ERROR_CHECK(i2s_driver_install(AMP_PORT, &c, 0, NULL));
   i2s_pin_config_t p = {};
   p.mck_io_num = I2S_PIN_NO_CHANGE;
@@ -495,12 +557,19 @@ void setupAmp() {
   p.data_out_num = AMP_DIN;
   p.data_in_num = I2S_PIN_NO_CHANGE;
   ESP_ERROR_CHECK(i2s_set_pin(AMP_PORT, &p));
-  // мягкие фронты на линиях усилителя: меньше помех соседним проводам микрофона
-  gpio_set_drive_capability((gpio_num_t)AMP_BCLK, GPIO_DRIVE_CAP_0);
-  gpio_set_drive_capability((gpio_num_t)AMP_LRC, GPIO_DRIVE_CAP_0);
-  gpio_set_drive_capability((gpio_num_t)AMP_DIN, GPIO_DRIVE_CAP_0);
+  ampPinsQuiet();
   i2s_zero_dma_buffer(AMP_PORT);
 }
+
+static inline esp_err_t micRead(void* buf, size_t len, size_t* got, uint32_t timeoutMs) {
+  return i2s_read(MIC_PORT, buf, len, got, pdMS_TO_TICKS(timeoutMs));
+}
+
+static inline void ampWrite(const void* buf, size_t len) {
+  size_t written;
+  i2s_write(AMP_PORT, buf, len, &written, portMAX_DELAY);
+}
+#endif
 
 // ---------------- воспроизведение (отдельная задача) ----------------
 // Каждые 11,6 мс — блок: ответ Русланы (из audioBuf) + музыка (из snapSched по расписанию) -> усилитель.
@@ -619,8 +688,7 @@ void playerTask(void*) {
 #if MIC_AEC
     micproc::refWrite(out, BLOCK, AMP_RATE, outAt);   // опорный сигнал для эхоподавления
 #endif
-    size_t written;
-    i2s_write(AMP_PORT, out, sizeof(out), &written, portMAX_DELAY);
+    ampWrite(out, sizeof(out));
     lastWriteUs = esp_timer_get_time();           // очередь DMA снова полна: следующий блок — через AMP_DMA_BUFS
     if (nt > 0 || (nm > 0 && target > 0)) quietSince = millis();
     if (nm > 0 && target > 0) musicHeardAt = millis();
@@ -1173,7 +1241,7 @@ int toPcm16(const int32_t* clean, int slot, int16_t* out) {
 
 void processMic() {
   size_t bytesRead = 0;
-  if (i2s_read(MIC_PORT, micRaw, sizeof(micRaw), &bytesRead, pdMS_TO_TICKS(100)) != ESP_OK) return;
+  if (micRead(micRaw, sizeof(micRaw), &bytesRead, 100) != ESP_OK) return;
   if (bytesRead < sizeof(micRaw)) return;
 #if MIC_AEC
   micproc::noteFrame(FRAME, esp_timer_get_time());   // время кадра — для сопоставления с динамиком

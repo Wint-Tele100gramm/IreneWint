@@ -181,7 +181,7 @@
 
 ### 5.2. Первая прошивка (проводом)
 
-1. **Arduino IDE** → Менеджер плат → **esp32** (Espressif) 3.x.
+1. **Arduino IDE** → Менеджер плат → **esp32** (Espressif) 3.x или 4.x.
 2. Библиотеки: **WiFiManager** (tzapu), **WebSockets** (Markus Sattler), **ArduinoJson** 7; для прошивки со словом —
    ещё **Chirale_TensorFlowLite** 2.0.0.
 3. Откройте `esp32_client/RuslanaClient/RuslanaClient.ino`. В `config.h` выберите `#define WAKE_WORD 0` (обычная)
