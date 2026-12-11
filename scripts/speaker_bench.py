@@ -164,7 +164,7 @@ def bench_model(path, people, threads):
     for L in LENGTHS + ["full"]:
         correct = total = 0
         target, nontarget = [], []
-        for person, i, dur, vecs in rows:
+        for person, i, _dur, vecs in rows:
             v = vecs.get(L)
             if v is None:
                 continue
@@ -207,7 +207,6 @@ def bench_model(path, people, threads):
     ref = result["lengths"].get(str(min_len)) if min_len else result["lengths"].get("full")
     if ref:
         result["suggest_threshold"] = round(max(ref["eer_threshold"], ref["far1_threshold"]), 2)
-    del ex
     return result
 
 
