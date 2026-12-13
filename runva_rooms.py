@@ -236,7 +236,12 @@ class Room:
 
     def _phrase(self, text, woken=False):
         if woken and not self.server.has_name(text):
-            # клиент сам услышал «Руслана» и прислал только команду после слова
+            # клиент сам услышал «Руслана» и прислал только команду после слова. Если слово сказано слитно с
+            # командой, клиент оставляет немного звука до команды — туда попадает хвост имени («она привет»)
+            words = text.split()
+            if len(words) >= 2 and self.server.is_name_tail(words[0]) and not self.server.starts_command(text):
+                logger.info(f"{self.name}: «{words[0]}» — хвост имени, убираю")
+                text = " ".join(words[1:])
             text = self.server.core.voiceAssNames[0] + " " + text
         if self.speaking and self.server.is_stop_phrase(text) and not self.server.has_name(text):
             self.server.interrupt(self, text)   # "стоп" во время ответа — просто замолчать
@@ -516,6 +521,29 @@ class RoomServer:
     def is_stop_phrase(self, text: str) -> bool:
         words = text.split()
         return any(w in self.STOP_WORDS for w in words[-3:])
+
+    def starts_command(self, text: str) -> bool:
+        """Фраза начинается с одной из команд как есть («на паузу») — первое слово не трогаем."""
+        for keyall in getattr(self.core, "commands", {}) or {}:
+            for key in str(keyall).split("|"):
+                key = key.strip()
+                if key and (text == key or text.startswith(key + " ")):
+                    return True
+        return False
+
+    def is_name_tail(self, word: str) -> bool:
+        """Слово похоже на конец имени помощника: «на», «ана», «лана», «она» (так часто слышится «-на»)."""
+        word = word.lower().replace("ё", "е")
+        if not 2 <= len(word) <= 6:
+            return False
+        for name in self.core.voiceAssNames:
+            name = name.lower().replace("ё", "е")
+            if len(name) <= len(word):
+                continue
+            for k in (len(word) - 1, len(word), len(word) + 1):
+                if 2 <= k < len(name) and difflib.SequenceMatcher(None, word, name[-k:]).ratio() >= 0.66:
+                    return True
+        return False
 
     BARE_STOP = {"стоп", "хватит", "выключи", "останови", "музыку", "музыка", "музыки", "радио", "песню", "пожалуйста"}
 
