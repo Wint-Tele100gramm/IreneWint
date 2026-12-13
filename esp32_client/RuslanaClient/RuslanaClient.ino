@@ -15,6 +15,7 @@
 //         на сервер только команду после него
 //  - 3.7: скетч RuslanaClient, метка RUSLANA_FW, сетевое имя ruslana-<комната>; настройки из прежней прошивки
 //         переносятся сами при первом запуске
+//  - 3.7.2: начало команды, сказанной сразу после слова активации, больше не теряется
 //  - 3.7.1: новый драйвер I2S (driver/i2s_std.h) — собирается и ядром Arduino ESP32 4.x, где старого нет
 //
 // Протокол описан в начале runva_rooms.py.
@@ -161,6 +162,7 @@ int16_t frameB[FRAME];                        // кадр второго мик�
 uint32_t glitchCount = 0;
 int16_t frame16[FRAME];
 int16_t preroll[PREROLL_FRAMES][FRAME];
+float prerollLevel[PREROLL_FRAMES];      // уровень каждого кадра предзаписи (поиск паузы после слова активации)
 int prerollHead = 0, prerollCount = 0;
 int16_t packet[FRAME * FRAMES_PER_PACKET];
 int packetFrames = 0;
@@ -1298,12 +1300,33 @@ void processMic() {
       led(false);
     }
     if (wakeword::feed(frame16, FRAME)) {
-      Serial.printf("Слово «%s» (%.0f%%) — слушаю команду\n", WAKE_MODEL_WORD, wakeword::peak * 100);
       wakeword::peak = 0;
       wakeUntil = millis() + WAKE_LISTEN_MS;
       led(true);
-      prerollCount = 0;                    // само слово на сервер не уходит — только то, что сказано после него
-      loudFrames = 0;
+      // само слово на сервер не уходит, но то, что сказано сразу после него (пока модель решала), — да:
+      // оставляем в предзаписи звук после последней паузы (≥ 40 мс тише порога речи)
+      memcpy(preroll[prerollHead], frame16, sizeof(frame16));
+      prerollLevel[prerollHead] = rms;
+      prerollHead = (prerollHead + 1) % PREROLL_FRAMES;
+      if (prerollCount < PREROLL_FRAMES) prerollCount++;
+      float thr = max(noiseFloor * VAD_START_RATIO, (float)cfg.vadLevel);
+      int maxBack = min(prerollCount, WAKE_KEEP_MS / 20);
+      int keep = min(prerollCount, WAKE_KEEP_NOGAP_MS / 20);
+      int quiet = 0, loud = 0;
+      bool trailing = true;
+      for (int k = 0; k < maxBack; k++) {  // k = 0 — самый свежий кадр
+        float lv = prerollLevel[(prerollHead - 1 - k + PREROLL_FRAMES) % PREROLL_FRAMES];
+        if (trailing && lv > thr) loud++;
+        else trailing = false;
+        if (lv < thr * 0.6f) {
+          if (++quiet >= 2) { keep = k; break; }  // пауза: всё, что после неё, — уже команда
+        } else {
+          quiet = 0;
+        }
+      }
+      prerollCount = keep;
+      loudFrames = min(loud, VAD_START_FRAMES - 1);  // говорят прямо сейчас — речь начнётся со следующего кадра
+      Serial.printf("Слово «%s» — слушаю команду (сохранено %d мс после слова)\n", WAKE_MODEL_WORD, keep * 20);
       ws.sendTXT("{\"type\":\"wake_word\"}");
       return;
     }
@@ -1333,6 +1356,7 @@ void processMic() {
     if (noiseFloor < 30) noiseFloor = 30;
 
     memcpy(preroll[prerollHead], frame16, sizeof(frame16));
+    prerollLevel[prerollHead] = rms;
     prerollHead = (prerollHead + 1) % PREROLL_FRAMES;
     if (prerollCount < PREROLL_FRAMES) prerollCount++;
 

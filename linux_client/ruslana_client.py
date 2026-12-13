@@ -61,7 +61,9 @@ FRAMES_PER_PACKET = 4           # отправляем по 80 мс
 # как в прошивке ESP32 (esp32_client/RuslanaClient/config.h)
 VAD_START_RATIO = 3.0
 VAD_START_FRAMES = 3
-VAD_PREROLL_MS = 400
+VAD_PREROLL_MS = 600
+WAKE_KEEP_MS = 600              # после слова: звук после последней паузы за это время — уже команда
+WAKE_KEEP_NOGAP_MS = 240        # паузы нет (говорят слитно) — столько последнего звука
 VAD_MAX_MS = 12000
 MIC_MUTE_AFTER_TTS = 0.35
 WAKE_LISTEN = 6.0
@@ -379,7 +381,6 @@ class Wake:
             p = raw.decode("utf-8", "replace").split()
             if p and p[0] == "WAKE":
                 self.hit = True
-                log(f"Слово «{self.word}» ({p[1]}%) — слушаю команду")
             elif p and p[0] == "PEAK" and float(p[1]) >= self.cutoff / 2:
                 # модель подходила близко к слову: помогает подобрать порог (тишину не пишем)
                 log(f"Слово активации: максимум {p[1]}% при пороге {self.cutoff}%, модель {p[2]} мс")
@@ -660,8 +661,7 @@ class Client:
             if self.wake.hit:
                 self.wake.hit = False
                 self.wake_until = now + WAKE_LISTEN
-                self.preroll.clear()         # само слово на сервер не уходит — только команда после него
-                self.loud = 0
+                self.keep_after_wake(frame, level)
                 self.send({"type": "wake_word"})
                 return
 
@@ -673,7 +673,7 @@ class Client:
             if level < self.noise * 2 or self.noise < 50:
                 self.noise = 0.97 * self.noise + 0.03 * level
             self.noise = max(self.noise, 30.0)
-            self.preroll.append(frame)
+            self.preroll.append((frame, level))
             threshold = max(self.noise * VAD_START_RATIO, self.cfg["vad"])
             self.loud = self.loud + 1 if level > threshold else 0
             listening = not self.wake_mode() or now < self.wake_until
@@ -687,7 +687,7 @@ class Client:
                 if self.wake_heard:
                     vad["wake"] = True
                 self.send(vad)
-                for f in self.preroll:
+                for f, _ in self.preroll:
                     self.queue(f)
                 self.preroll.clear()
             return
@@ -707,6 +707,33 @@ class Client:
         hang = self.cfg["hang"] * (2 if (not self.wake_mode() and now < self.wake_until) else 1)
         if self.silence_ms >= hang or self.speech_ms >= VAD_MAX_MS:
             self.end_speech()
+
+    def keep_after_wake(self, frame, level):
+        """Само слово на сервер не уходит, но сказанное сразу после него (пока модель решала, 0,1–0,4 с) — да:
+        в предзаписи остаётся звук после последней паузы (≥ 40 мс тише порога речи)."""
+        self.preroll.append((frame, level))
+        thr = max(self.noise * VAD_START_RATIO, self.cfg["vad"])
+        recent = list(self.preroll)[::-1]            # от свежего кадра к старым
+        keep = min(len(recent), WAKE_KEEP_NOGAP_MS // 20)
+        quiet = loud = 0
+        trailing = True
+        for k, (_, lv) in enumerate(recent[:WAKE_KEEP_MS // 20]):
+            if trailing and lv > thr:
+                loud += 1
+            else:
+                trailing = False
+            if lv < thr * 0.6:
+                quiet += 1
+                if quiet >= 2:
+                    keep = k
+                    break
+            else:
+                quiet = 0
+        kept = recent[:keep][::-1]
+        self.preroll.clear()
+        self.preroll.extend(kept)
+        self.loud = min(loud, VAD_START_FRAMES - 1)  # говорят прямо сейчас — речь начнётся со следующего кадра
+        log(f"Слово «{self.wake.word}» — слушаю команду (сохранено {keep * 20} мс после слова)")
 
     def queue(self, frame):
         self.packet.append(frame)
