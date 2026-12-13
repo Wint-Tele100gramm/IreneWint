@@ -70,6 +70,11 @@ DEFAULT_OPTIONS = {
     "log_heard": False,          # писать в лог все распознанные фразы, даже без имени помощника (для проверки микрофона)
     "barge_in": False,           # микрофон приставки слушает и во время ответа Русланы (нужно эхоподавление:
                                  # bash scripts/rk3528/enable_aec.sh) — ответ можно прервать словом "стоп"
+    "stop_without_name": True,   # «стоп», «хватит», «выключи радио» без «Руслана» выключают музыку в комнате,
+                                 # где она играет (клиенты без слова активации: сервер слышит всю речь)
+    "restart_at": "",            # перезапуск по расписанию: время "04:30" ("" — выключен)
+    "restart_days": [],          # дни недели 0=пн … 6=вс; пусто — каждый день
+    "restart_when_quiet": True,  # не прерывать музыку и разговор: отложить, пока не станет тихо (до 3 ч)
     "tts_chunk_bytes": 4096,
     "dump_audio": "",            # папка: сохранять каждую фразу из комнат в WAV (отладка распознавания); "" — выключено
     "dump_keep": 300,            # сколько последних WAV хранить в этой папке
@@ -347,6 +352,26 @@ class Room:
 
 # ------------------------------------------------------------------ сервер
 
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+
+
+def next_restart_time(at, days=None, after=None):
+    """Ближайшее время (unix) «at» = "ЧЧ:ММ" в один из дней days (0=пн; пусто — любой) позже after."""
+    m = re.fullmatch(r"\s*(\d{1,2})[:.](\d{2})\s*", str(at or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    days = {int(d) for d in (days or []) if str(d).isdigit() and 0 <= int(d) <= 6} or set(range(7))
+    after = time.time() if after is None else after
+    base = time.localtime(after)
+    for add in range(8):
+        lt = time.localtime(time.mktime((base.tm_year, base.tm_mon, base.tm_mday + add,
+                                         int(m.group(1)), int(m.group(2)), 0, 0, 0, -1)))
+        t = time.mktime(lt)
+        if t > after and lt.tm_wday in days:
+            return t
+    return None
+
+
 class RoomServer:
     def __init__(self, options):
         self.options = options
@@ -380,6 +405,7 @@ class RoomServer:
         threading.Thread(target=self._command_loop, name="commands", daemon=True).start()
         threading.Thread(target=self._ticker, name="timers", daemon=True).start()
         threading.Thread(target=self._cache_cleaner, name="tts-cache", daemon=True).start()
+        threading.Thread(target=self._restart_scheduler, name="restart", daemon=True).start()
 
         self.ui = None
         if options.get("web_ui", True):
@@ -406,6 +432,57 @@ class RoomServer:
         if "error" in box:
             raise box["error"]
         return box.get("result")
+
+    # --- перезапуск ---
+    def restart(self, reason=""):
+        """Перезапустить Руслану: процесс выходит с кодом 3, служба (systemd, дополнение HA, run_windows.bat)
+        запускает его заново — около минуты."""
+        logger.warning(f"Перезапуск{': ' + reason if reason else ''}")
+
+        def bye():
+            time.sleep(0.7)                # ответ странице и строка журнала успеют уйти
+            os._exit(3)
+        threading.Thread(target=bye, daemon=True).start()
+
+    def next_restart(self, after=None):
+        """Время следующего перезапуска по расписанию (unix) или None."""
+        return next_restart_time(self.options.get("restart_at"), self.options.get("restart_days"), after)
+
+    def is_quiet(self):
+        """Ничего не играет и не идёт разговор — перезапуск никому не помешает."""
+        if any(r.connected and r.speaking for r in self.rooms.values()):
+            return False
+        if self.core.context is not None or not self.cmd_q.empty() or self.pending:
+            return False
+        status = getattr(self.core, "music_status", None)
+        if status is not None:
+            try:
+                for ln in status().get("lines") or []:
+                    if ln.get("playing") and not ln.get("paused"):
+                        return False
+            except Exception as e:
+                logger.debug(e)
+        return True
+
+    def _restart_scheduler(self):
+        # ищем время перезапуска после floor: сразу после запуска — не раньше чем через 2 минуты (не перезапуститься
+        # снова в ту же минуту), после пропуска — после момента пропуска. Каждый раз заново: правка расписания
+        # на странице применяется сразу.
+        floor = time.time() + 120
+        while True:
+            time.sleep(20)
+            now = time.time()
+            due = self.next_restart(after=floor)
+            if due is None or now < due:
+                continue
+            if self.options.get("restart_when_quiet", True) and not self.is_quiet():
+                if now - due < 3 * 3600:
+                    continue                   # подождём, пока станет тихо
+                logger.warning("Перезапуск по расписанию пропущен: 3 часа не было тишины")
+                floor = now
+                continue
+            self.restart("по расписанию")
+            return
 
     def save_options(self):
         with open(OPTIONS_FILE, "w", encoding="utf-8") as f:
@@ -438,6 +515,14 @@ class RoomServer:
     def is_stop_phrase(self, text: str) -> bool:
         words = text.split()
         return any(w in self.STOP_WORDS for w in words[-3:])
+
+    BARE_STOP = {"стоп", "хватит", "выключи", "останови", "музыку", "музыка", "музыки", "радио", "песню", "пожалуйста"}
+
+    def is_bare_stop(self, text: str) -> bool:
+        """Фраза — только «стоп» / «хватит» / «выключи музыку» / «стоп радио» (до 3 слов, без других слов)."""
+        words = text.split()
+        return 0 < len(words) <= 3 and set(words) <= self.BARE_STOP and \
+            bool(set(words) & {"стоп", "хватит", "выключи", "останови"}) and words != ["выключи"]
 
     def interrupt(self, room, heard=""):
         """Прервать ответ Русланы в комнате (только приставка: ESP32 не слушает, пока говорит)."""
@@ -476,6 +561,10 @@ class RoomServer:
                 self.cmd_q.put(("cmd", room, text))
             return
         if not self.has_name(text):
+            if self.options.get("stop_without_name", True) and self.is_bare_stop(text) and \
+                    self._music_of(room.id)["playing"]:
+                logger.info(f"{room.name}: «{text}» — здесь играет музыка, выключаю")
+                self.cmd_q.put(("cmd", room, f"{self.core.voiceAssNames[0]} {text}"))
             return
         with self.pending_lock:
             self.pending.append((time.time(), room, text, room.level))

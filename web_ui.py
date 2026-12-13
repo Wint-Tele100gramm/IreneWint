@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -152,6 +153,8 @@ SETTINGS = [
         {"key": "arbitration_ms", "label": "Окно выбора комнаты, мс", "type": "number", "live": True,
          "help": "Если фразу услышали несколько клиентов — ответит тот, где громче"},
         {"key": "log_heard", "label": "Писать в журнал все услышанные фразы", "type": "bool", "live": True},
+        {"key": "stop_without_name", "label": "«Стоп», «хватит», «выключи радио» без имени выключают музыку там, где она играет",
+         "type": "bool", "live": True},
         {"key": "dump_audio", "label": "Записывать фразы в WAV (папка)", "type": "text", "live": True,
          "help": "Например /tmp/ruslana-dump; пусто — не записывать. Записи слушаются на вкладке «Журнал»"},
         {"key": "cpu_boost", "label": "Максимальная частота процессора на время речи", "type": "bool", "live": True,
@@ -191,6 +194,8 @@ class WebUI:
         self._yandex_cancel = False
         self.started = time.time()
         self.fw_uploads = {}                    # загрузки прошивок по частям: id -> {"name", "size", "data"}
+        from utils.sysmon import SysMon
+        self.sysmon = SysMon()                  # загрузка приставки: сейчас и за последний час
         logger.addHandler(_LogHandler(self))
 
     # ---------------------------------------------------------------- события на страницы
@@ -456,6 +461,41 @@ class WebUI:
 
     def api_system(self, params):
         return self.system_info()
+
+    def api_monitor(self, params):
+        """Вкладка «Система»: процессор, память, zram, температура — сейчас и история за час."""
+        d = self.sysmon.state(history=bool(params.get("history", True)))
+        d.update(uptime=int(time.time() - self.started), disk_free_mb=self.system_info().get("disk_free_mb"),
+                 restart=self._restart_info())
+        return d
+
+    def _restart_info(self):
+        o = self.server.options
+        nxt = self.server.next_restart()
+        return {"at": o.get("restart_at") or "", "days": list(o.get("restart_days") or []),
+                "when_quiet": bool(o.get("restart_when_quiet", True)), "next": nxt}
+
+    def api_restart_set(self, params):
+        """Расписание перезапуска: at "ЧЧ:ММ" ("" — выключить), days [0..6] (пусто — каждый день), when_quiet."""
+        at = str(params.get("at") or "").strip()
+        if at and not re.fullmatch(r"([01]?\d|2[0-3])[:.][0-5]\d", at):
+            raise ValueError("Время — в виде ЧЧ:ММ, например 04:30")
+        days = sorted({int(d) for d in params.get("days") or [] if 0 <= int(d) <= 6})
+        o = self.server.options
+        if at:
+            h, m = re.split(r"[:.]", at)
+            at = f"{int(h):02d}:{m}"
+        o["restart_at"] = at
+        o["restart_days"] = [] if len(days) == 7 else days
+        o["restart_when_quiet"] = bool(params.get("when_quiet", True))
+        self.server.save_options()
+        info = self._restart_info()
+        if info["next"]:
+            logger.warning(f"Перезапуск по расписанию: {time.strftime('%d.%m %H:%M', time.localtime(info['next']))}"
+                           f"{' (когда станет тихо)' if info['when_quiet'] else ''}")
+        else:
+            logger.warning("Перезапуск по расписанию выключен")
+        return info
 
     # ---------------------------------------------------------------- комнаты
     def _room(self, room_id):
@@ -730,12 +770,7 @@ class WebUI:
         return self.api_room_say({"id": params.get("room"), "text": "Привет! Я Руслана. Так звучит мой голос."})
 
     def api_server_restart(self, params):
-        logger.warning("Перезапуск по команде со страницы")
-
-        def bye():
-            time.sleep(0.7)
-            os._exit(3)                        # systemd (Restart=on-failure) запустит Руслану заново
-        threading.Thread(target=bye, daemon=True).start()
+        self.server.restart("по команде со страницы")   # systemd/дополнение HA запустят Руслану заново
         return True
 
     # ---------------------------------------------------------------- сценарии

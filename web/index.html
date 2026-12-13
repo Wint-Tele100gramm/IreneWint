@@ -88,6 +88,20 @@ button:disabled { opacity: .5; cursor: default; }
   padding: 9px 16px; border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
 #toast.show { opacity: .95; }
 details summary { cursor: pointer; color: var(--accent); margin-top: 10px; }
+details.fold > summary { font-size: 17px; font-weight: 600; color: var(--text); margin: 22px 0 10px; }
+details.fold > summary .sub { font-weight: 400; margin-left: 6px; }
+.big { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bar { position: relative; height: 10px; border-radius: 5px; background: var(--line); margin-top: 8px; overflow: hidden; }
+.bar > div { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--accent); }
+.bar > div.warn { background: var(--warn); } .bar > div.bad { background: var(--bad); }
+.chart { width: 100%; height: 70px; display: block; margin-top: 10px; }
+.chart-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+.legend { display: flex; gap: 12px; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+.days { display: flex; gap: 4px; flex-wrap: wrap; }
+.days label { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 8px;
+  padding: 4px 8px; cursor: pointer; font-size: 14px; }
+.days label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 audio { height: 32px; max-width: 100%; }
 @media (max-width: 600px) {
   .form { grid-template-columns: 1fr; gap: 4px; } .form .help { grid-column: 1; margin: 0 0 8px; }
@@ -120,6 +134,7 @@ audio { height: 32px; max-width: 100%; }
     <button data-tab="cmd">Команды</button>
     <button data-tab="scenes">Сценарии</button>
     <button data-tab="settings">Настройки</button>
+    <button data-tab="system">Система</button>
     <button data-tab="log">Журнал</button>
   </nav>
 </header>
@@ -185,9 +200,31 @@ audio { height: 32px; max-width: 100%; }
     <div id="settings"></div>
   </section>
 
+  <section class="tab" id="tab-system">
+    <div class="grid" id="mon"></div>
+    <h2>Перезапуск</h2>
+    <div class="card">
+      <div class="row" style="margin-top:0">
+        <button class="btn primary" id="restartNow">Перезапустить Руслану</button>
+        <span class="sub">Около минуты: клиенты переподключатся сами, музыка остановится.</span>
+      </div>
+      <h3 style="margin-top:16px;font-size:15px">По расписанию</h3>
+      <div class="row">
+        <label class="row" style="margin:0"><input type="checkbox" id="rsOn"> Перезапускать в</label>
+        <input type="time" id="rsAt" value="04:30" style="width:auto">
+      </div>
+      <div class="row days" id="rsDays"></div>
+      <label class="row" style="flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" id="rsQuiet" checked style="flex:none"> Не прерывать музыку и разговор — подождать, пока станет тихо (до 3 часов)</label>
+      <div class="row"><button class="btn" id="rsSave">Сохранить расписание</button><span class="sub" id="rsNext"></span></div>
+      <p class="hint">Регулярный перезапуск освобождает память, которую Руслана со временем копит (кэш, фрагментация) —
+        полезно на приставке с 1 ГБ.</p>
+    </div>
+  </section>
+
   <section class="tab" id="tab-log">
-    <h2>Записи фраз</h2>
-    <div id="dumps"></div>
+    <details class="fold" id="dumpsBox"><summary>Записи фраз <span class="sub" id="dumpsCount"></span></summary>
+      <div id="dumps"></div>
+    </details>
     <h2>Журнал сервера</h2>
     <div class="list log" id="log"></div>
   </section>
@@ -289,8 +326,11 @@ function openTab(name) {
   store.set("ruslana_tab", name);
   if (name === "settings") loadSettings();
   if (name === "scenes") loadScenes();
-  if (name === "log") loadDumps();
+  if (name === "log" && $("#dumpsBox").open) loadDumps();
+  clearInterval(openTab.mon);
+  if (name === "system") { loadMonitor(true); openTab.mon = setInterval(() => loadMonitor(false), 5000); }
 }
+$("#dumpsBox").addEventListener("toggle", () => { if ($("#dumpsBox").open) loadDumps(); });
 $("#nav").addEventListener("click", e => { if (e.target.dataset.tab) openTab(e.target.dataset.tab); });
 
 function renderSys(s) {
@@ -610,6 +650,7 @@ async function loadDumps() {
   if (!d.enabled) {
     return box.append(el("p", { class: "hint" }, "Запись фраз выключена. Включите в «Настройки → Сервер и клиенты → Записывать фразы в WAV» — пригодится, если Руслана плохо понимает какую-то комнату."));
   }
+  $("#dumpsCount").textContent = d.files.length ? `(${d.files.length}${d.files.length >= 100 ? "+" : ""})` : "";
   if (!d.files.length) return box.append(el("p", { class: "hint" }, "Записей пока нет — скажите что-нибудь."));
   const list = el("div", { class: "list" });
   for (const f of d.files.slice(0, 40)) {
@@ -620,6 +661,124 @@ async function loadDumps() {
   }
   box.append(list);
 }
+
+// ---------------------------------------------------------------- система: загрузка и перезапуск
+let monHist = [];
+async function loadMonitor(full) {
+  let d;
+  try { d = await call("monitor", { history: full }); } catch (e) { return; }
+  if (full) monHist = d.history || [];
+  else if (d.t && (!monHist.length || monHist[monHist.length - 1].t !== d.t)) {
+    monHist.push({ t: d.t, cpu: d.cpu, proc_cpu: d.proc_cpu, mem_used: d.mem_used, zram_used: d.zram_used, temp: d.temp });
+    monHist = monHist.slice(-720);
+  }
+  renderMonitor(d);
+  if (full) renderRestart(d.restart);
+  else $("#rsNext").textContent = nextText(d.restart);
+}
+function lineChart(series, max) {
+  const W = 300, H = 70, n = monHist.length;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "chart"); svg.setAttribute("preserveAspectRatio", "none");
+  const grid = document.createElementNS(svg.namespaceURI, "line");
+  grid.setAttribute("x1", 0); grid.setAttribute("x2", W); grid.setAttribute("y1", H / 2); grid.setAttribute("y2", H / 2);
+  grid.setAttribute("stroke", "var(--line)"); grid.setAttribute("stroke-dasharray", "3 3"); svg.append(grid);
+  if (n < 2) return svg;
+  const t0 = monHist[0].t, t1 = monHist[n - 1].t, span = Math.max(t1 - t0, 60);
+  for (const s of series) {
+    let dpath = "", pen = false;
+    for (const h of monHist) {
+      const v = h[s.key];
+      if (v == null) { pen = false; continue; }
+      const x = (h.t - t0) / span * W, y = H - 2 - Math.min(v, max) / max * (H - 4);
+      dpath += `${pen ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`; pen = true;
+    }
+    const p = document.createElementNS(svg.namespaceURI, "path");
+    p.setAttribute("d", dpath); p.setAttribute("fill", "none"); p.setAttribute("stroke", s.color);
+    p.setAttribute("stroke-width", "1.6"); p.setAttribute("vector-effect", "non-scaling-stroke"); p.setAttribute("stroke-linejoin", "round");
+    svg.append(p);
+  }
+  return svg;
+}
+function chartBox(series, max, unit) {
+  const span = monHist.length > 1 ? Math.round((monHist[monHist.length - 1].t - monHist[0].t) / 60) : 0;
+  return [lineChart(series, max),
+    el("div", { class: "chart-axis" }, el("span", {}, span ? `${span} мин назад` : "история копится…"), el("span", {}, `шкала до ${max} ${unit}`), el("span", {}, "сейчас")),
+    series.length > 1 ? el("div", { class: "legend" }, series.map(s => el("span", {}, el("i", { style: `background:${s.color}` }), s.label))) : null];
+}
+function bar(pct, warnAt = 75, badAt = 90) {
+  const c = pct >= badAt ? "bad" : pct >= warnAt ? "warn" : "";
+  return el("div", { class: "bar" }, el("div", { class: c, style: `width:${Math.min(100, pct).toFixed(1)}%` }));
+}
+function renderMonitor(d) {
+  const box = $("#mon"); box.replaceChildren();
+  if (d.cpu == null && d.mem_total == null) {
+    box.append(el("div", { class: "card" }, el("p", { class: "sub" }, "Данные о загрузке появятся через несколько секунд (на Linux).")));
+    return;
+  }
+  const cpu = d.cpu ?? 0;
+  box.append(el("div", { class: "card" },
+    el("h3", {}, "Процессор"),
+    el("div", { class: "row" }, el("span", { class: "big" }, `${Math.round(cpu)}%`),
+      el("span", { class: "sub" }, `Руслана ${d.proc_cpu ?? 0}% · ядер ${d.cores}` + (d.load ? ` · нагрузка ${d.load.join(" / ")}` : ""))),
+    bar(cpu),
+    d.temp != null ? el("div", { class: "kv" }, el("span", {}, "Температура"), el("span", {}, `${d.temp} °C`)) : null,
+    chartBox([{ key: "cpu", label: "всё", color: "var(--accent)" }, { key: "proc_cpu", label: "Руслана", color: "var(--ok)" }], 100, "%")));
+  if (d.mem_total) {
+    const used = d.mem_used, pct = used / d.mem_total * 100;
+    box.append(el("div", { class: "card" },
+      el("h3", {}, "Память"),
+      el("div", { class: "row" }, el("span", { class: "big" }, `${used} МБ`), el("span", { class: "sub" }, `из ${d.mem_total} МБ · свободно ${d.mem_avail} МБ`)),
+      bar(pct, 80, 92),
+      el("div", { class: "kv" }, el("span", {}, "Руслана"), el("span", {}, `${d.rss ?? "?"} МБ`)),
+      chartBox([{ key: "mem_used", label: "занято", color: "var(--accent)" }], d.mem_total, "МБ")));
+  }
+  if (d.zram_size) {
+    const pct = d.zram_used / d.zram_size * 100;
+    const ratio = d.zram_ram ? (d.zram_orig / d.zram_ram).toFixed(1) : null;
+    box.append(el("div", { class: "card" },
+      el("h3", {}, "Подкачка zram", d.zram_algo ? el("span", { class: "badge off" }, d.zram_algo) : null),
+      el("div", { class: "row" }, el("span", { class: "big" }, `${d.zram_used} МБ`), el("span", { class: "sub" }, `из ${d.zram_size} МБ`)),
+      bar(pct, 80, 95),
+      el("div", { class: "kv" },
+        el("span", {}, "Занимает в памяти"), el("span", {}, d.zram_ram != null ? `${d.zram_ram} МБ` + (ratio ? ` (сжатие ×${ratio})` : "") : "—"),
+        d.swap_size ? el("span", {}, "Подкачка на диске") : null, d.swap_size ? el("span", {}, `${d.swap_used} из ${d.swap_size} МБ`) : null),
+      chartBox([{ key: "zram_used", label: "занято", color: "var(--warn)" }], d.zram_size, "МБ"),
+      el("p", { class: "hint" }, "Сжатая подкачка в оперативной памяти: на карту и eMMC не пишет. Заполнена — не беда, пока хватает свободной памяти.")));
+  } else if (d.swap_size) {
+    box.append(el("div", { class: "card" }, el("h3", {}, "Подкачка"),
+      el("div", { class: "row" }, el("span", { class: "big" }, `${d.swap_used} МБ`), el("span", { class: "sub" }, `из ${d.swap_size} МБ (на диске)`)),
+      bar(d.swap_used / d.swap_size * 100, 50, 80)));
+  }
+  box.append(el("div", { class: "card" }, el("h3", {}, "Сервер"),
+    el("div", { class: "kv" },
+      el("span", {}, "Работает"), el("span", {}, fmtDur(d.uptime || 0)),
+      d.disk_free_mb != null ? el("span", {}, "Свободно на диске") : null,
+      d.disk_free_mb != null ? el("span", {}, `${(d.disk_free_mb / 1024).toFixed(1)} ГБ`) : null)));
+}
+const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+function nextText(r) {
+  if (!r || !r.next) return r && r.at ? "" : "Расписание выключено";
+  const t = new Date(r.next * 1000);
+  return "Следующий: " + t.toLocaleString("ru-RU", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+function renderRestart(r) {
+  $("#rsOn").checked = !!r.at; if (r.at) $("#rsAt").value = r.at.padStart(5, "0");
+  $("#rsQuiet").checked = r.when_quiet;
+  const box = $("#rsDays"); box.replaceChildren();
+  DAYS.forEach((d, i) => box.append(el("label", {}, el("input", { type: "checkbox", value: i, checked: !r.days.length || r.days.includes(i) }), d)));
+  $("#rsNext").textContent = nextText(r);
+}
+$("#rsSave").addEventListener("click", async () => {
+  const days = [...$("#rsDays").querySelectorAll("input:checked")].map(i => +i.value);
+  if ($("#rsOn").checked && !days.length) return toast("Выберите хотя бы один день");
+  const r = await act(call("restart.set", { at: $("#rsOn").checked ? $("#rsAt").value : "", days, when_quiet: $("#rsQuiet").checked }), "Расписание сохранено");
+  renderRestart(r);
+});
+$("#restartNow").addEventListener("click", async () => {
+  if (!confirm("Перезапустить Руслану? Около минуты она не будет отвечать, музыка остановится.")) return;
+  await act(call("server.restart"), "Перезапускаю… страница переподключится сама");
+});
 
 // ---------------------------------------------------------------- настройки
 async function loadSettings() {
