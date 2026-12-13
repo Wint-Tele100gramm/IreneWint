@@ -15,7 +15,8 @@
 //         на сервер только команду после него
 //  - 3.7: скетч RuslanaClient, метка RUSLANA_FW, сетевое имя ruslana-<комната>; настройки из прежней прошивки
 //         переносятся сами при первом запуске
-//  - 3.7.3: захват микрофона в своей задаче с кольцом на 5 с — задержки Wi-Fi больше не съедают слова посреди
+//  - 3.7.3: обновление по Wi-Fi докачивает прошивку после обрыва связи;
+//           захват микрофона в своей задаче с кольцом на 5 с — задержки Wi-Fi больше не съедают слова посреди
 //           фразы; усилитель прогревается 300 мс перед ответом и держится 10 с после — не съедается начало ответа
 //  - 3.7.2: начало команды, сказанной сразу после слова активации, больше не теряется
 //  - 3.7.1: новый драйвер I2S (driver/i2s_std.h) — собирается и ядром Arduino ESP32 4.x, где старого нет
@@ -1504,6 +1505,7 @@ void otaFail(const char* msg) {
 }
 
 // Скачать прошивку с сервера и записать во второй раздел. Старая остаётся — если новая не заработает, откат.
+// Связь оборвалась посреди загрузки — докачиваем с того же места (HTTP Range), до 5 попыток.
 void runOta() {
   otaRequested = false;
   otaActive = true;
@@ -1511,46 +1513,79 @@ void runOta() {
   Serial.printf("Обновление прошивки: %s (%u КБ)\n", otaUrl.c_str(), (unsigned)(otaSize / 1024));
   sendOtaState("start", 0, "");
   delay(300);                              // задача Snapcast отпускает сеть
-  HTTPClient http;
-  http.setTimeout(15000);
-  if (!http.begin(otaUrl)) return otaFail("неверный адрес");
-  int code = http.GET();
-  if (code != 200) {
-    char m[48];
-    snprintf(m, sizeof(m), "сервер ответил %d", code);
-    http.end();
-    return otaFail(m);
-  }
-  int len = http.getSize();
-  if (len <= 0) len = otaSize;
-  if (len <= 0) { http.end(); return otaFail("неизвестен размер"); }
-  if (!Update.begin(len)) { http.end(); return otaFail(Update.errorString()); }
-  if (otaMd5.length() == 32) Update.setMD5(otaMd5.c_str());
-  WiFiClient* st = http.getStreamPtr();
   static uint8_t buf[4096];
-  int got = 0, lastPct = -1;
-  uint32_t lastData = millis();
-  while (got < len) {
-    int avail = st->available();
-    if (avail <= 0) {
-      if (!http.connected() || millis() - lastData > 15000) { Update.abort(); http.end(); return otaFail("обрыв связи"); }
-      ws.loop();
-      delay(5);
+  int len = otaSize, got = 0, lastPct = -1;
+  bool begun = false;
+  char why[64] = "";
+  for (int attempt = 0; attempt < 6 && (!begun || got < len); attempt++) {
+    if (attempt) {
+      Serial.printf("Обновление: связь прервалась на %d%% (%s) — докачиваю, попытка %d\n",
+                    len > 0 ? (int)((int64_t)got * 100 / len) : 0, why, attempt + 1);
+      delay(1000);
+    }
+    HTTPClient http;
+    http.setTimeout(15000);
+    if (!http.begin(otaUrl)) { snprintf(why, sizeof(why), "неверный адрес"); break; }
+    if (got > 0) {
+      char range[32];
+      snprintf(range, sizeof(range), "bytes=%d-", got);
+      http.addHeader("Range", range);
+    }
+    int code = http.GET();
+    if (got > 0 && code != 206) {          // сервер не умеет докачку: заново нельзя — Update уже записан частично
+      http.end();
+      snprintf(why, sizeof(why), "сервер не умеет докачку (%d)", code);
+      break;
+    }
+    if (got == 0 && code != 200) {
+      http.end();
+      snprintf(why, sizeof(why), "сервер ответил %d", code);
+      if (code > 0) break;                 // ошибка сервера — повторять бесполезно; нет связи (код < 0) — повторим
       continue;
     }
-    int n = st->readBytes(buf, min(avail, (int)sizeof(buf)));
-    if (n <= 0) continue;
-    if (Update.write(buf, n) != (size_t)n) { Update.abort(); http.end(); return otaFail(Update.errorString()); }
-    got += n;
-    lastData = millis();
-    int pct = (int)((int64_t)got * 100 / len);
-    if (pct / 5 != lastPct / 5) {
-      lastPct = pct;
-      sendOtaState("download", pct, "");
-      Serial.printf("Обновление: %d%%\n", pct);
+    if (!begun) {
+      int sz = http.getSize();
+      if (sz > 0) len = sz;
+      if (len <= 0) { http.end(); snprintf(why, sizeof(why), "неизвестен размер"); break; }
+      if (!Update.begin(len)) { http.end(); snprintf(why, sizeof(why), "%s", Update.errorString()); break; }
+      if (otaMd5.length() == 32) Update.setMD5(otaMd5.c_str());
+      begun = true;
     }
+    WiFiClient* st = http.getStreamPtr();
+    uint32_t lastData = millis();
+    while (got < len) {
+      int avail = st->available();
+      if (avail <= 0) {
+        if (!http.connected()) { snprintf(why, sizeof(why), "сервер закрыл соединение"); break; }
+        if (millis() - lastData > 15000) { snprintf(why, sizeof(why), "нет данных 15 с"); break; }
+        ws.loop();
+        delay(5);
+        continue;
+      }
+      int n = st->readBytes(buf, min(avail, (int)sizeof(buf)));
+      if (n <= 0) continue;
+      if (Update.write(buf, n) != (size_t)n) {
+        http.end();
+        Update.abort();
+        return otaFail(Update.errorString());
+      }
+      got += n;
+      lastData = millis();
+      int pct = (int)((int64_t)got * 100 / len);
+      if (pct / 5 != lastPct / 5) {
+        lastPct = pct;
+        sendOtaState("download", pct, "");
+        Serial.printf("Обновление: %d%%\n", pct);
+      }
+    }
+    http.end();
   }
-  http.end();
+  if (!begun || got < len) {
+    if (begun) Update.abort();
+    char m[96];
+    snprintf(m, sizeof(m), "обрыв связи на %d%%: %s", len > 0 ? (int)((int64_t)got * 100 / len) : 0, why);
+    return otaFail(m);
+  }
   if (!Update.end(true)) return otaFail(Update.errorString());   // в том числе неверная контрольная сумма
   Serial.println("Прошивка записана, перезагрузка");
   sendOtaState("done", 100, "");

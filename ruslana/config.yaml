@@ -20,9 +20,11 @@ webui: "http://[HOST]:[PORT:8765]/"
 ports:
   8765/tcp: 8765
   8766/tcp: 8766
+  8767/tcp: 8767
 ports_description:
   8765/tcp: Клиенты ESP32 и веб-интерфейс
   8766/tcp: То же по HTTPS — клиент в браузере с микрофоном (/client)
+  8767/tcp: Прошивки для обновления клиентов ESP32 по Wi-Fi
 backup_exclude:
   - "models/*"
   - "model-sherpa/*"

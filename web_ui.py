@@ -196,7 +196,82 @@ class WebUI:
         self.fw_uploads = {}                    # загрузки прошивок по частям: id -> {"name", "size", "data"}
         from utils.sysmon import SysMon
         self.sysmon = SysMon()                  # загрузка приставки: сейчас и за последний час
+        self.fw_port = self._start_fw_server()
         logger.addHandler(_LogHandler(self))
+
+    def _start_fw_server(self):
+        """Прошивки для обновления клиентов — отдельным простым HTTP-сервером (порт fw_port, 8767): файл идёт
+        кусками, не через цикл сервера комнат (там же звук), и умеет докачку (Range) — клиент 3.7.3+ после обрыва
+        связи продолжает с того же места. 0 — выключено (тогда старый путь /fw/ на основном порту, без докачки)."""
+        import http.server
+        import socketserver
+        port = int(self.server.options.get("fw_port", 8767) or 0)
+        if not port:
+            return 0
+        ui = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 60                         # тишина в соединении дольше минуты — закрыть
+
+            def do_GET(self):
+                url = urllib.parse.urlsplit(self.path)
+                key = urllib.parse.parse_qs(url.query).get("key", [""])[0]
+                token = ui.server.options.get("token") or ""
+                full = firmware.path_of(urllib.parse.unquote(url.path[len("/fw/"):])) \
+                    if url.path.startswith("/fw/") else None
+                if token and not hmac.compare_digest(key.encode(), token.encode()):
+                    self.send_error(403)
+                    return
+                if not full:
+                    self.send_error(404)
+                    return
+                size = os.path.getsize(full)
+                # докачка после обрыва: Range: bytes=N- (клиенты 3.7.3+)
+                m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range", "").strip())
+                start = int(m.group(1)) if m else 0
+                if start >= size > 0:
+                    self.send_error(416)
+                    return
+                self.send_response(206 if m else 200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size - start))
+                if m:
+                    self.send_header("Content-Range", f"bytes {start}-{size - 1}/{size}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                t0, sent = time.time(), 0
+                if start:
+                    logger.warning(f"Прошивка: {self.client_address[0]} докачивает с {start * 100 // size}%")
+                try:
+                    with open(full, "rb") as f:
+                        f.seek(start)
+                        while True:
+                            chunk = f.read(16384)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            sent += len(chunk)
+                    logger.info(f"Прошивка {os.path.basename(full)} отдана {self.client_address[0]} "
+                                f"за {time.time() - t0:.0f} с")
+                except OSError as e:
+                    logger.warning(f"Прошивка: соединение с {self.client_address[0]} оборвалось на "
+                                   f"{(start + sent) * 100 // max(size, 1)}% ({e})")
+
+            def log_message(self, *args):
+                pass
+
+        class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        try:
+            srv = Server((self.server.options.get("host") or "0.0.0.0", port), Handler)
+        except OSError as e:
+            logger.warning(f"Порт прошивок {port} занят ({e}) — прошивки пойдут через основной порт")
+            return 0
+        threading.Thread(target=srv.serve_forever, name="fw-http", daemon=True).start()
+        return port
 
     # ---------------------------------------------------------------- события на страницы
     def emit(self, event, data):
@@ -605,7 +680,7 @@ class WebUI:
         if info is None:
             raise ValueError("Нет такой прошивки")
         ids = params.get("ids") or "all"
-        port = self.server.options["port"]
+        port = self.fw_port or self.server.options["port"]
         key = urllib.parse.quote(self.server.options.get("token") or "")
         started, skipped = [], []
         for r in list(self.server.rooms.values()):
