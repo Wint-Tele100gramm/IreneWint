@@ -197,7 +197,7 @@ def bench_model(path, people, threads):
     # вектор всей фразы (для «знакомства») и её начала каждой длины (для проверки)
     rows = []          # (человек, № записи, {длина: вектор})
     for person, files in people.items():
-        for i, (a, rate) in enumerate(files):
+        for i, (a, rate, _name) in enumerate(files):
             dur = len(a) / rate
             vecs = {"full": embed(a, rate)}
             for L in LENGTHS:
@@ -242,6 +242,25 @@ def bench_model(path, people, threads):
             "far1_threshold": round(far_threshold(np.array(nontarget), 0.01), 3),
             "target_mean": round(float(np.mean(target)), 3), "nontarget_mean": round(float(np.mean(nontarget)), 3),
             "nontarget_max": round(float(np.max(nontarget)), 3)}
+    # подозрительные записи: на всей фразе ближе к чужому профилю, чем к своему (или почти) — чужой голос,
+    # телевизор, сама Руслана, шум; они портят и профиль, и замер
+    odd = []
+    for person, i, dur, vecs in rows:
+        v = vecs.get("full")
+        if v is None:
+            continue
+        sc = {}
+        for p in names:
+            ref = [vv["full"] for pp, j, _, vv in rows if pp == p and not (pp == person and j == i) and vv["full"] is not None]
+            if ref:
+                c = np.mean(ref, axis=0)
+                sc[p] = float(v @ (c / (np.linalg.norm(c) + 1e-9)))
+        if person in sc and len(sc) > 1:
+            other = max(s for p, s in sc.items() if p != person)
+            odd.append((sc[person] - other, person, people[person][i][2], round(sc[person], 2), round(other, 2), round(dur, 1)))
+    odd.sort()
+    result["suspicious"] = [{"person": p, "file": f, "own": o, "other": t, "speech_s": d}
+                            for m, p, f, o, t, d in odd[:12] if m < 0.12]
     # минимальная длительность: самая короткая, начиная с которой цель держится и дальше
     min_len = None
     for L in reversed(LENGTHS):
@@ -288,7 +307,7 @@ def main():
                 continue
             x = speech_only(x, rate)
             if len(x) / rate >= 0.3:
-                recs.append((x, rate))
+                recs.append((x, rate, os.path.basename(f)))
         if len(recs) >= 2:
             people[os.path.basename(d)] = recs
         else:
@@ -297,7 +316,7 @@ def main():
         sys.exit(f"Нужны записи хотя бы двух человек в {a.voices}/<имя>/*.wav (см. --collect)")
     print("Записи (длина речи без тишины):")
     for p, recs in people.items():
-        d = [len(x) / r for x, r in recs]
+        d = [len(x) / r for x, r, _ in recs]
         print(f"  {p:12} {len(recs):3} фраз, {min(d):.1f}–{max(d):.1f} с, в среднем {np.mean(d):.1f} с")
 
     models = a.model or [os.path.join(MODELS, m) for m in DEFAULT_MODELS]
@@ -322,6 +341,11 @@ def main():
             print(f"{lab:>6} {s['tests']:5} {s['accuracy'] * 100:6.0f}% {s['eer'] * 100:5.1f}% "
                   f"{s['eer_threshold']:10.2f} {s['far1_threshold']:9.2f} {s['target_mean']:6.2f} "
                   f"{s['nontarget_mean']:6.2f} {s['nontarget_max']:9.2f}")
+        if r.get("suspicious"):
+            print("Подозрительные записи (свой голос почти не отличим от чужого — послушайте; если там не этот "
+                  "человек, телевизор или сама Руслана — удалите и запустите замер снова):")
+            for x in r["suspicious"]:
+                print(f"  {x['person']:10} {x['file']}  свой {x['own']:.2f} / чужой {x['other']:.2f}, речи {x['speech_s']} с")
         if r["min_speech_s"]:
             print(f"Совет: узнавать, если речи не меньше {r['min_speech_s']} с; порог сходства "
                   f"{r.get('suggest_threshold')} (ниже — «не узнала», команда с общими настройками)")

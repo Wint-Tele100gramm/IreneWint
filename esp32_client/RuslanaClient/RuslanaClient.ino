@@ -15,6 +15,8 @@
 //         на сервер только команду после него
 //  - 3.7: скетч RuslanaClient, метка RUSLANA_FW, сетевое имя ruslana-<комната>; настройки из прежней прошивки
 //         переносятся сами при первом запуске
+//  - 3.7.3: захват микрофона в своей задаче с кольцом на 5 с — задержки Wi-Fi больше не съедают слова посреди
+//           фразы; усилитель прогревается 300 мс перед ответом и держится 10 с после — не съедается начало ответа
 //  - 3.7.2: начало команды, сказанной сразу после слова активации, больше не теряется
 //  - 3.7.1: новый драйвер I2S (driver/i2s_std.h) — собирается и ядром Arduino ESP32 4.x, где старого нет
 //
@@ -53,6 +55,7 @@
 #include "esp_system.h"
 #include "esp_heap_caps.h"
 #include "config.h"
+#include "mic_frame.h"
 #include "snap_proto.h"
 #include "mic_aec.h"
 #if WAKE_WORD
@@ -63,7 +66,7 @@
 #define AMP_PORT I2S_NUM_1
 
 static const int SAMPLE_RATE = 16000;
-static const int FRAME = 320;                       // 20 мс при 16 кГц
+static const int FRAME = 320;                       // 20 мс при 16 кГц (и в mic_frame.h)
 static const int FRAMES_PER_PACKET = 4;             // отправляем пакетами по 80 мс
 static const int PREROLL_FRAMES = VAD_PREROLL_MS / 20;
 // метка прошивки: по ней сервер узнаёт версию и чип в загруженном файле .bin
@@ -591,7 +594,7 @@ void playerTask(void*) {
     bool music = snapSched.used() > 0;
     if (!playing && !music) {
       ttsReady = false;
-      if (active && millis() - quietSince > 3000) {   // тишина 3 с — выключаем усилитель
+      if (active && millis() - quietSince > AMP_HOLD_MS) {   // долгая тишина — выключаем усилитель
         ampEnable(false);
         active = false;
       }
@@ -605,7 +608,9 @@ void playerTask(void*) {
       active = true;
       quietSince = millis();
       ampEnable(true);
-      if (AMP_SD >= 0) vTaskDelay(pdMS_TO_TICKS(40));   // PAM8403 выходит из выключения, ЦАП снимает приглушение
+      // PAM8403 выходит из выключения (плавный старт без щелчка), ЦАП снимает приглушение: звук в это время
+      // не слышен — ждём, иначе пропадает начало ответа («да тебя видеть» вместо «Рада тебя видеть»)
+      if (AMP_SD >= 0) vTaskDelay(pdMS_TO_TICKS(AMP_WARMUP_MS));
       lastWriteUs = esp_timer_get_time();
     }
 
@@ -1241,10 +1246,23 @@ int toPcm16(const int32_t* clean, int slot, int16_t* out) {
   return clipped;
 }
 
-void processMic() {
+// ---------------- захват микрофона (отдельная задача) ----------------
+// Чтение I2S и очистка звука (два микрофона, эхо, шум) идут в своей задаче и складывают готовые кадры в кольцо,
+// а loop() забирает их: слово активации, начало и конец речи, отправка. Если отправка по Wi-Fi застряла
+// (повторы пакетов, слабый сигнал), звук ждёт в кольце (до нескольких секунд), а не теряется в переполненном
+// буфере DMA — раньше так пропадали слова посреди фразы.
+static MicFrame* micRing = nullptr;
+static uint32_t micRingSize = 0;
+static volatile uint32_t micHead = 0, micTail = 0;    // пишет задача захвата / читает loop()
+static volatile uint32_t micOverruns = 0;
+static SemaphoreHandle_t micSem = nullptr;
+
+// Один кадр 20 мс: чтение, очистка, уровень. false — кадра нет (таймаут чтения).
+bool captureFrame(MicFrame& out) {
+  static int16_t frameA[FRAME];
   size_t bytesRead = 0;
-  if (micRead(micRaw, sizeof(micRaw), &bytesRead, 100) != ESP_OK) return;
-  if (bytesRead < sizeof(micRaw)) return;
+  if (micRead(micRaw, sizeof(micRaw), &bytesRead, 100) != ESP_OK) return false;
+  if (bytesRead < sizeof(micRaw)) return false;
 #if MIC_AEC
   micproc::noteFrame(FRAME, esp_timer_get_time());   // время кадра — для сопоставления с динамиком
 #endif
@@ -1254,7 +1272,7 @@ void processMic() {
   int32_t clean[FRAME];
   int slotA = dualMic ? 0 : micSlot;
   int glitches = deglitch(slotA, clean);
-  int clipped = toPcm16(clean, slotA, frame16);
+  int clipped = toPcm16(clean, slotA, frameA);
   if (dualMic) {
     glitches += deglitch(1, clean);
     clipped += toPcm16(clean, 1, frameB);
@@ -1265,16 +1283,75 @@ void processMic() {
 #if MIC_COUNT >= 2
   if (dualMic) {
     // два микрофона: эхоподавление на каждом, разделение источников, выбор лучшего канала, шумоподавление
-    if (!micproc::processDual(frame16, frameB, FRAME, cfg.aec, cfg.ns, frame16)) memset(frame16, 0, sizeof(frame16));
+    if (!micproc::processDual(frameA, frameB, FRAME, cfg.aec, cfg.ns, frameA)) memset(frameA, 0, sizeof(frameA));
   } else
 #endif
   // эхоподавление (музыка и голос своего динамика) и шумоподавление; уровень — уже по очищенному звуку
-  if (cfg.aec || cfg.ns) micproc::process(frame16, FRAME, cfg.aec, cfg.ns);
+  if (cfg.aec || cfg.ns) micproc::process(frameA, FRAME, cfg.aec, cfg.ns);
 #endif
   uint64_t sq = 0;
-  for (int i = 0; i < FRAME; i++) sq += (int64_t)frame16[i] * frame16[i];
-  float rms = sqrtf((float)sq / FRAME);
+  for (int i = 0; i < FRAME; i++) sq += (int64_t)frameA[i] * frameA[i];
+  memcpy(out.pcm, frameA, sizeof(frameA));
+  out.rms = sqrtf((float)sq / FRAME);
+  out.clipped = clipped > 32767 ? 32767 : clipped;
+  return true;
+}
 
+void micTask(void*) {
+  static MicFrame f;
+  for (;;) {
+    if (!captureFrame(f)) continue;
+    uint32_t h = micHead;
+    if (h - micTail >= micRingSize) {      // loop() стоит дольше, чем вмещает кольцо: этот кадр теряем
+      micOverruns++;
+      continue;
+    }
+    micRing[h % micRingSize] = f;
+    __atomic_store_n(&micHead, h + 1, __ATOMIC_RELEASE);
+    xSemaphoreGive(micSem);
+  }
+}
+
+void startMicTask() {
+  // кольцо: в PSRAM — 5 с, без неё — 1 с
+  micRingSize = psramFound() ? 250 : 50;
+  if (psramFound()) micRing = (MicFrame*)heap_caps_malloc(sizeof(MicFrame) * micRingSize, MALLOC_CAP_SPIRAM);
+  if (!micRing) {
+    micRingSize = 50;
+    micRing = (MicFrame*)heap_caps_malloc(sizeof(MicFrame) * micRingSize, MALLOC_CAP_8BIT);
+  }
+  micSem = xSemaphoreCreateCounting(micRingSize, 0);
+  // ядро 1, приоритет выше loop() (1), ниже воспроизведения (5): очистка звука не ждёт Wi-Fi
+  xTaskCreatePinnedToCore(micTask, "mic", 12288, NULL, 4, NULL, 1);
+}
+
+void handleFrame(float rms, int clipped);
+
+// Забрать готовые кадры микрофона: ждём первый до 20 мс (это и есть ритм loop()), остальные — сколько накопилось
+// (после задержки Wi-Fi), но не больше 25 за раз, чтобы ws.loop() не ждал.
+void processMic() {
+  if (!micSem || xSemaphoreTake(micSem, pdMS_TO_TICKS(20)) != pdTRUE) return;
+  for (int n = 0; n < 25; n++) {
+    if (n > 0 && xSemaphoreTake(micSem, 0) != pdTRUE) break;
+    uint32_t t = micTail;
+    if (t == __atomic_load_n(&micHead, __ATOMIC_ACQUIRE)) break;
+    const MicFrame& f = micRing[t % micRingSize];
+    memcpy(frame16, f.pcm, sizeof(frame16));
+    float rms = f.rms;
+    int clipped = f.clipped;
+    micTail = t + 1;
+    handleFrame(rms, clipped);
+  }
+  static uint32_t reported = 0;
+  if (micOverruns != reported) {
+    Serial.printf("Микрофон: пропущено кадров %u (отправка по Wi-Fi задерживалась больше %u мс)\n",
+                  (unsigned)(micOverruns - reported), (unsigned)(micRingSize * 20));
+    reported = micOverruns;
+  }
+}
+
+// Кадр микрофона (в frame16): слово активации, начало и конец речи, отправка
+void handleFrame(float rms, int clipped) {
   bool muted = playing || millis() - playEndMs < MIC_MUTE_AFTER_TTS_MS;
   if (!muted && rms > meterPeak) meterPeak = rms;
 
@@ -1577,6 +1654,7 @@ void setup() {
   }
 #endif
   xTaskCreatePinnedToCore(playerTask, "player", 4096, NULL, 5, NULL, 1);
+  startMicTask();
 
   setupWebSocket();
 #if SNAP_ENABLED
@@ -1594,7 +1672,7 @@ void loop() {
   ArduinoOTA.handle();
   handleWebPortal();
   checkResetButton();
-  processMic();      // блокируется на ~20 мс, пока не накопится кадр — это и есть ритм цикла
+  processMic();      // ждёт кадр микрофона до 20 мс — это и есть ритм цикла
   if (meterOn && wsConnected && millis() - meterSentAt >= METER_INTERVAL_MS) {
     meterSentAt = millis();
     sendMeter(meterPeak);
