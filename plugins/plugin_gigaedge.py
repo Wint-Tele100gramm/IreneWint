@@ -64,6 +64,7 @@ def start(core: VACore):
             "scenario_prefix": "Сценарий",
             "exclude": [],               # маски entity_id, которые модели не показывать: ["switch.*_led", ...]
             "with_area_only": False,
+            "assist_only": True,         # только сущности, открытые для Assist (как в SDK)
             "refresh_minutes": 5,
             "timeout_sec": 25,
             "history_sec": 45,
@@ -170,7 +171,7 @@ def _refresh_house(core, force=False):
         if not ha.token:
             raise RuntimeError("Home Assistant не настроен (токен в настройках plugin_homeassistant)")
         ha.load_house(house, exclude=o.get("exclude") or [], scenario_prefix=o.get("scenario_prefix", ""),
-                      with_area_only=bool(o.get("with_area_only")))
+                      with_area_only=bool(o.get("with_area_only")), assist_only=bool(o.get("assist_only", True)))
         _state["house_error"] = ""
         for issue in house.issues[:10]:
             journal.info(f"GigaEdge: {issue}")
@@ -312,7 +313,7 @@ def status(core) -> dict:
     return {"enabled": bool(o.get("enabled")), "mode": o.get("mode"), "dry_run": bool(o.get("dry_run")),
             "running": _state["assistant"] is not None and _state["client"].health(),
             "external": bool((o.get("server_url") or "").strip()), "rss_mb": rss,
-            "error": _state["house_error"], "devices": len(house.devices), "scene": house.text,
+            "error": _state["house_error"], "devices": len(house.devices), "source": house.source, "scene": house.text,
             "issues": house.issues[:20], "server_log": list(_state["log"])[-15:], "last": list(_state["last"]),
             "files": {"server_bin": os.path.isfile(o.get("server_bin", "")),
                       "model": os.path.isfile(o.get("model_path", ""))}}

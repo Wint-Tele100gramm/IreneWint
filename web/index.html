@@ -815,7 +815,7 @@ function geTurn(d) {
 }
 function renderGiga(s) {
   const st = !s.enabled ? "выключено в настройках" : s.running ? `работает${s.rss_mb ? ", память " + s.rss_mb + " МБ" : ""}` : "не запущено";
-  $("#geStatus").textContent = `Модель: ${st}. Режим: ${s.mode === "primary" ? "основной" : "запасной"}${s.dry_run ? ", без выполнения" : ""}. Устройств в описании: ${s.devices}.` +
+  $("#geStatus").textContent = `Модель: ${st}. Режим: ${s.mode === "primary" ? "основной" : "запасной"}${s.dry_run ? ", без выполнения" : ""}. Устройств в описании: ${s.devices}${s.source ? " (" + s.source + ")" : ""}.` +
     (s.error ? " Ошибка: " + s.error : "") + (!s.files.server_bin || !s.files.model ? " Не установлено: запустите scripts/rk3528/get_gigaedge.sh" : "");
   $("#geScene").textContent = s.scene + (s.issues.length ? "\n\nПропущено:\n" + s.issues.join("\n") : "");
   $("#geDevCount").textContent = s.devices ? `(${s.devices})` : "";

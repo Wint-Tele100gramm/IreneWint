@@ -19,6 +19,10 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# запустили системным python3 — перезапускаемся Python-ом Русланы (.venv), там есть requests и websockets
+_VENV = os.path.join(ROOT, ".venv", "bin", "python")
+if os.path.exists(_VENV) and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(ROOT, ".venv")):
+    os.execv(_VENV, [_VENV] + sys.argv)
 from utils import gigaedge as ge          # noqa: E402
 
 PHRASES = [
@@ -109,8 +113,9 @@ def main():
         ha = ge.HaRest(ha_o.get("url"), ha_o.get("token"))
         house = ha.load_house(ge.House(), exclude=ge_o.get("exclude") or [],
                               scenario_prefix=ge_o.get("scenario_prefix", "Сценарий"),
-                              with_area_only=bool(ge_o.get("with_area_only")))
-        print(f"\nДом глазами модели ({len(house.devices)} устройств, {len(house.text)} знаков):\n{house.text}")
+                              with_area_only=bool(ge_o.get("with_area_only")),
+                              assist_only=bool(ge_o.get("assist_only", True)))
+        print(f"\nДом глазами модели ({len(house.devices)} устройств, {len(house.text)} знаков; {house.source}):\n{house.text}")
         for i in house.issues:
             print("  пропущено:", i)
         report.update(devices=len(house.devices), scene=house.text, issues=house.issues)

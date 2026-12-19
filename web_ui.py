@@ -155,6 +155,8 @@ SETTINGS = [
         {"key": "threads", "label": "Потоков процессора", "type": "number"},
         {"key": "exclude", "label": "Не показывать модели (маски entity_id)", "type": "list", "live": True,
          "help": "Через запятую, например: switch.*_led, light.test_*"},
+        {"key": "assist_only", "label": "Только доступные Assist", "type": "bool", "live": True,
+         "help": "Как в SDK: только сущности, открытые в HA «Голосовые помощники» → «Доступ». Нажмите «Перечитать дом»"},
         {"key": "with_area_only", "label": "Только устройства с зоной (комнатой)", "type": "bool", "live": True},
         {"key": "server_url", "label": "Адрес своего llama-server", "type": "text",
          "help": "Пусто — Руслана сама запускает models/gigaedge/llama-server"},

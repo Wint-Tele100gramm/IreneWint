@@ -405,6 +405,7 @@ class House:
         self.issues = []
         self.text = ""
         self.time = 0.0
+        self.source = ""
         self._aliases = {}            # (домен, имя, зона, категория) -> псевдоним
         self._next = {}
 
@@ -420,6 +421,9 @@ class House:
                 continue
             d = device_from_state(st, area)
             if d is not None:
+                # «Спальня Люстра» [Спальня] -> «Люстра» [Спальня]: имя устройства в HA часто начинается с комнаты
+                if d.area and d.name.lower().startswith(d.area.lower() + " ") and len(d.name) > len(d.area) + 1:
+                    d.name = d.name[len(d.area) + 1:].strip()
                 devices.append(d)
         # как в SDK: имя и зона должны однозначно выбирать устройство своего домена
         key = lambda d: (d.domain, d.name.lower(), d.area.lower())          # noqa: E731
@@ -606,13 +610,49 @@ class HaRest:
         return self._req("GET", "states", timeout=15)
 
     def areas(self) -> dict:
-        """entity_id -> зона; скрытые сущности сюда не попадают."""
-        tpl = ("{% set ns = namespace(r={}) %}{% for s in states %}"
+        """entity_id -> зона через шаблон (если websocket недоступен); скрытые сущности не попадают."""
+        tpl = ("{% set ns = namespace(r=[]) %}{% for s in states %}"
                "{% if not is_hidden_entity(s.entity_id) %}"
-               "{% set ns.r = dict(ns.r, **{s.entity_id: area_name(s.entity_id) or ''}) %}"
+               "{% set ns.r = ns.r + [[s.entity_id, area_name(s.entity_id) or '']] %}"
                "{% endif %}{% endfor %}{{ ns.r | tojson }}")
         raw = self._req("POST", "template", {"template": tpl}, timeout=20)
-        return json.loads(raw) if isinstance(raw, str) else raw
+        rows = json.loads(raw) if isinstance(raw, str) else raw
+        return {eid: area or "" for eid, area in rows}
+
+    def registry(self) -> dict:
+        """Реестр HA через websocket: entity_id -> {area, hidden, disabled, category, expose}.
+        expose — доступна ли сущность Assist (None, если HA этого не хранит)."""
+        from websockets.sync.client import connect
+        base = self.url[:-len("api/")]
+        ws_url = ("wss://" if base.startswith("https://") else "ws://") + base.split("://", 1)[1] + "api/websocket"
+        if base.startswith("http://supervisor/"):
+            ws_url = "ws://supervisor/core/websocket"
+        with connect(ws_url, open_timeout=10, close_timeout=2, max_size=64 * 1024 * 1024) as ws:
+            json.loads(ws.recv(timeout=10))
+            ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+            if json.loads(ws.recv(timeout=10)).get("type") != "auth_ok":
+                raise RuntimeError("websocket: токен не принят")
+            out = {}
+            for i, cmd in enumerate(("config/area_registry/list", "config/device_registry/list",
+                                     "config/entity_registry/list"), 1):
+                ws.send(json.dumps({"id": i, "type": cmd}))
+                while True:
+                    msg = json.loads(ws.recv(timeout=30))
+                    if msg.get("id") == i:
+                        break
+                if not msg.get("success"):
+                    raise RuntimeError(f"{cmd}: {msg.get('error')}")
+                out[cmd] = msg["result"]
+        area_names = {a["area_id"]: a.get("name") or "" for a in out["config/area_registry/list"]}
+        dev_area = {d["id"]: d.get("area_id") for d in out["config/device_registry/list"]}
+        reg = {}
+        for e in out["config/entity_registry/list"]:
+            area_id = e.get("area_id") or dev_area.get(e.get("device_id"))
+            conv = ((e.get("options") or {}).get("conversation") or {})
+            reg[e["entity_id"]] = {"area": area_names.get(area_id, ""), "hidden": bool(e.get("hidden_by")),
+                                   "disabled": bool(e.get("disabled_by")), "category": e.get("entity_category"),
+                                   "expose": conv.get("should_expose")}
+        return reg
 
     def state(self, entity_id):
         return self._req("GET", f"states/{entity_id}", timeout=5)
@@ -621,16 +661,42 @@ class HaRest:
         logger.info(f"GigaEdge -> HA {domain}.{service} {data}")
         return self._req("POST", f"services/{domain}/{service}", data, timeout=10)
 
-    def load_house(self, house, **kw):
+    def load_house(self, house, assist_only=True, **kw):
+        """Дом для модели. Как в SDK, по умолчанию — только сущности, открытые для Assist
+        («Настройки» -> «Голосовые помощники» -> «Доступ»); служебные, скрытые и отключённые — никогда."""
         states = self.states()
         try:
-            areas = self.areas()
+            reg = self.registry()
+            house.source = "реестр Home Assistant"
         except Exception as e:
-            logger.warning(f"GigaEdge: зоны не получены ({e}) — описание дома без комнат")
-            areas = {}
-        if areas:
-            states = [s for s in states if s.get("entity_id") in areas]
-        return house.build(states, areas, **kw)
+            logger.warning(f"GigaEdge: реестр HA по websocket не получен ({e}), беру зоны из шаблона")
+            reg = None
+        if reg is None:
+            try:
+                areas = self.areas()
+                states = [s for s in states if s.get("entity_id") in areas]
+                house.source = "шаблон Home Assistant (без фильтра служебных)"
+            except Exception as e:
+                logger.warning(f"GigaEdge: зоны не получены ({e}) — описание дома без комнат")
+                areas = {}
+                house.source = "без зон: ни реестр, ни шаблон HA не ответили"
+            return house.build(states, areas, **kw)
+        has_expose = any(r["expose"] is not None for r in reg.values())
+        keep, areas = [], {}
+        for st in states:
+            r = reg.get(st.get("entity_id"))
+            if r is not None:
+                if r["hidden"] or r["disabled"] or r["category"]:
+                    continue
+                if assist_only and has_expose and not r["expose"]:
+                    continue
+                areas[st["entity_id"]] = r["area"]
+            elif assist_only and has_expose:
+                continue              # без реестра Assist её тоже не видит
+            keep.append(st)
+        if assist_only and has_expose:
+            house.source += ", только доступные Assist"
+        return house.build(keep, areas, **kw)
 
 
 # ---------------------------------------------------------------- llama-server
