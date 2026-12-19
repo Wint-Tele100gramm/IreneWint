@@ -447,7 +447,11 @@ class House:
             d = device_from_state(st, area)
             if d is not None:
                 if eid in rename:
-                    d.name = rename[eid]
+                    m = re.fullmatch(r"(.*?)\s*\[([^\[\]]+)\]\s*", rename[eid])
+                    if m:                      # «Свет [Туалет]» — своя зона только для модели
+                        d.name, d.area = (m.group(1).strip() or d.kind or d.name), m.group(2).strip()
+                    else:
+                        d.name = rename[eid]
                     d.kind = "fixed"
                 # «Спальня Люстра» [Спальня] -> «Люстра» [Спальня]: имя устройства в HA часто начинается с комнаты
                 elif d.area and d.name.lower().startswith(d.area.lower() + " ") and len(d.name) > len(d.area) + 1:
@@ -462,8 +466,11 @@ class House:
             for d in devices:
                 own = (short.get(d.entity_id) or "").strip()
                 if d.kind != "fixed" and own and own.lower() != d.name.lower() and d.area \
-                        and own.lower() != d.area.lower() and d.name.lower().endswith(own.lower()):
-                    cand[d.entity_id] = own
+                        and d.name.lower().endswith(own.lower()):
+                    if own.lower() == d.area.lower():
+                        own = d.kind                      # «Реле туалета Кабинет» [Кабинет] -> «Свет»
+                    if own:
+                        cand[d.entity_id] = own
             names = {}
             for d in devices:
                 k = (d.domain, cand.get(d.entity_id, d.name).lower(), d.area.lower())
@@ -852,6 +859,41 @@ _PARAM_FAMILY = {"on_off": "on_off", "vacuum_cleaner_status": "on_off", "light_b
                  "open_set": "open", "open_percentage": "open"}
 
 
+_INFINITIVE = {"включи": "включить", "выключи": "выключить", "отключи": "отключить", "подключи": "подключить",
+               "переключи": "переключить", "зажги": "зажечь", "погаси": "погасить", "запусти": "запустить",
+               "останови": "остановить", "открой": "открыть", "закрой": "закрыть", "приоткрой": "приоткрыть",
+               "прикрой": "прикрыть", "подними": "поднять", "опусти": "опустить"}
+
+
+def partial_reply(query: str, batch: list, persona: str) -> str:
+    """«выключи свет на кухне и закрой жалюзи на кухне», а жалюзи модель не тронула (их там нет) —
+    «Выключила свет на кухне. Закрыть жалюзи на кухне не получилось: подходящих устройств нет.»
+    Пустая строка, если фразу не разобрать по частям."""
+    done = {_PARAM_FAMILY.get(e["args"].get("parameter_name"), "other") for e in batch}
+    ok, missed = [], []
+    for part in re.split(r"\s*,\s*|\s+и\s+(?=\w+(?:те)?\b)", query.strip().rstrip(".!?")):
+        words = part.split()
+        verb = next((w.lower() for w in words if w.lower() in _INFINITIVE or
+                     (w.lower().endswith("те") and w.lower()[:-2] in _INFINITIVE)), None)
+        if verb is None:
+            if ok or missed:
+                (missed if missed and not ok else ok).append(part)
+            else:
+                ok.append(part)
+            continue
+        base = verb[:-2] if verb not in _INFINITIVE else verb
+        family = next((f for f, vs in _VERB_PARAMS.items() if base in vs), "other")
+        if family in done:
+            ok.append(part)
+        else:
+            missed.append(part.replace(next(w for w in words if w.lower() == verb), _INFINITIVE[base], 1))
+    if not ok or not missed:
+        return ""
+    head = quick_reply(" и ".join(ok), persona)
+    tail = " и ".join(missed)
+    return f"{head} {tail[:1].upper()}{tail[1:]} не получилось: подходящих устройств нет."
+
+
 def quick_covers(query: str, batch: list) -> bool:
     """Каждому глаголу фразы («выключи», «закрой») соответствует хотя бы один вызов того же рода —
     иначе модель сделала не всё, и ответ пусть формулирует она сама."""
@@ -1138,6 +1180,14 @@ class Assistant:
                 turn.reply = fail_reply(codes.pop(), batch)
                 turn.quick = True
                 break
+            if quick and not quick_covers(said, batch) and \
+                    all(e["function"] != "get_device_parameter" and '"success"' in e["result"] for e in batch):
+                # модель сделала не всё — не даём ей во втором раунде приписать себе остальное
+                text = partial_reply(said, batch, persona)
+                if text:
+                    turn.reply = text
+                    turn.quick = True
+                    break
             if quick and quick_covers(said, batch) and \
                     all(e["function"] != "get_device_parameter" and '"success"' in e["result"] for e in batch):
                 turn.reply = quick_reply(said, persona)
