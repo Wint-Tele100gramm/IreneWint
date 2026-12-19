@@ -59,7 +59,8 @@ def start(core: VACore):
             "server_bin": os.path.join(GE_DIR, "llama-server"),
             "model_path": os.path.join(GE_DIR, "function_calling.gguf"),
             "port": 8091,
-            "threads": 3,
+            "threads": 3,                # генерация: от 4 потоков не быстрее (упирается в память)
+            "threads_batch": 4,          # чтение промпта: 4 потока на ~20% быстрее (замер на RK3528)
             "ctx": 3072,
             "extra_args": "",
             "scenario_prefix": "Сценарий",
@@ -111,7 +112,7 @@ def _spawn(o):
                                 f"запустите scripts/rk3528/get_gigaedge.sh")
     args = [binp, "-m", model, "--host", "127.0.0.1", "--port", str(int(o.get("port", 8091))),
             "-c", str(int(o.get("ctx", 3072))), "-t", str(int(o.get("threads", 3))),
-            "-tb", str(int(o.get("threads", 3))), "-b", "128", "-ub", "128", "-np", "1",
+            "-tb", str(int(o.get("threads_batch", 4))), "-b", "128", "-ub", "128", "-np", "1",
             "-fa", "on", "--swa-full", "--special", "--no-webui", "--temp", "0",
             "--cache-ram", "256"]   # кэш промптов по комнатам (своя строка «Ты стоишь в …»)
     args += (o.get("extra_args") or "").split()

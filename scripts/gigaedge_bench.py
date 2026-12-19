@@ -75,7 +75,8 @@ def main():
     ap.add_argument("--persona", default="female/informal")
     ap.add_argument("--execute", action="store_true", help="выполнять вызовы в Home Assistant")
     ap.add_argument("--url", default="", help="адрес llama-server (по умолчанию 8091, иначе запустить свой)")
-    ap.add_argument("--threads", type=int, default=3)
+    ap.add_argument("--threads", type=int, default=3, help="потоки генерации")
+    ap.add_argument("--threads-batch", type=int, default=4, help="потоки чтения промпта")
     ap.add_argument("--extra", default="", help="доп. аргументы llama-server")
     ap.add_argument("--own", action="store_true", help="свой llama-server (порт 8092), даже если работает сервер Русланы")
     ap.add_argument("--no-quick", action="store_true", help="ответ всегда формулирует модель (второй раунд)")
@@ -98,7 +99,7 @@ def main():
             sys.exit("Нет models/gigaedge/llama-server или модели — запустите scripts/rk3528/get_gigaedge.sh")
         url = "http://127.0.0.1:8092"
         args = [binp, "-m", model, "--host", "127.0.0.1", "--port", "8092", "-c", "3072", "-t", str(a.threads),
-                "-tb", str(a.threads), "-b", "128", "-ub", "128", "-np", "1", "-fa", "on", "--swa-full", "--special", "--cache-ram", "256",
+                "-tb", str(a.threads_batch), "-b", "128", "-ub", "128", "-np", "1", "-fa", "on", "--swa-full", "--special", "--cache-ram", "256",
                 "--no-webui", "--temp", "0"] + a.extra.split()
         print("Запускаю:", " ".join(args))
         t0 = time.time()
@@ -113,7 +114,7 @@ def main():
         print(f"Модель загружена за {report['load_sec']} с, память {rss_mb(proc.pid)} МБ")
         with open("/tmp/gigaedge-bench-server.log", errors="replace") as f:
             for ln in f:
-                if "system_info" in ln or "n_threads" in ln:
+                if any(k in ln for k in ("system_info", "n_threads", "NEON", "CPU_REPACK", "DOTPROD")):
                     print("  " + ln.strip()[:300])
                     report.setdefault("system_info", []).append(ln.strip())
     try:
