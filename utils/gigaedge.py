@@ -431,7 +431,7 @@ class House:
         self._next = {}
 
     def build(self, states: list, areas: dict, exclude=(), scenario_prefix="Сценарий", with_area_only=False,
-              max_chars=18000, rename=None):
+              max_chars=18000, rename=None, short=None):
         """rename — {entity_id: имя} или список строк «entity_id=Имя» из настроек."""
         if isinstance(rename, (list, tuple)):
             rename = dict(x.split("=", 1) for x in rename if isinstance(x, str) and "=" in x)
@@ -448,6 +448,7 @@ class House:
             if d is not None:
                 if eid in rename:
                     d.name = rename[eid]
+                    d.kind = "fixed"
                 # «Спальня Люстра» [Спальня] -> «Люстра» [Спальня]: имя устройства в HA часто начинается с комнаты
                 elif d.area and d.name.lower().startswith(d.area.lower() + " ") and len(d.name) > len(d.area) + 1:
                     d.name = d.name[len(d.area) + 1:].strip()
@@ -455,6 +456,22 @@ class House:
                 elif d.area and d.name.lower() == d.area.lower() and d.kind:
                     d.name = d.kind
                 devices.append(d)
+        # имя без технического имени устройства («Реле туалета Люстра» -> «Люстра»), если оно однозначно в зоне
+        if short:
+            cand = {}
+            for d in devices:
+                own = (short.get(d.entity_id) or "").strip()
+                if d.kind != "fixed" and own and own.lower() != d.name.lower() and d.area \
+                        and own.lower() != d.area.lower() and d.name.lower().endswith(own.lower()):
+                    cand[d.entity_id] = own
+            names = {}
+            for d in devices:
+                k = (d.domain, cand.get(d.entity_id, d.name).lower(), d.area.lower())
+                names[k] = names.get(k, 0) + 1
+            for d in devices:
+                own = cand.get(d.entity_id)
+                if own and names[(d.domain, own.lower(), d.area.lower())] == 1:
+                    d.name = own
         # как в SDK: имя и зона должны однозначно выбирать устройство своего домена
         key = lambda d: (d.domain, d.name.lower(), d.area.lower())          # noqa: E731
         counts = {}
@@ -681,7 +698,10 @@ class HaRest:
             conv = ((e.get("options") or {}).get("conversation") or {})
             reg[e["entity_id"]] = {"area": area_names.get(area_id, ""), "hidden": bool(e.get("hidden_by")),
                                    "disabled": bool(e.get("disabled_by")), "category": e.get("entity_category"),
-                                   "expose": conv.get("should_expose")}
+                                   "expose": conv.get("should_expose"),
+                                   # «Реле туалета Люстра» = устройство «Реле туалета» + сущность «Люстра»
+                                   "own": (e.get("name") or e.get("original_name") or "")
+                                   if e.get("has_entity_name") else ""}
         return reg
 
     def state(self, entity_id):
@@ -726,7 +746,8 @@ class HaRest:
             keep.append(st)
         if assist_only and has_expose:
             house.source += ", только доступные Assist"
-        return house.build(keep, areas, **kw)
+        short = {eid: r["own"] for eid, r in reg.items() if r.get("own")}
+        return house.build(keep, areas, short=short, **kw)
 
 
 # ---------------------------------------------------------------- llama-server
@@ -831,6 +852,21 @@ def quick_covers(query: str, batch: list) -> bool:
         if words & verbs and family not in done:
             return False
     return True
+
+
+def fail_reply(code: str, batch: list) -> str:
+    """Ответ, когда все вызовы отклонены одной ошибкой: без второго раунда модели."""
+    many = len({e["args"].get("device_id") for e in batch}) > 1
+    param = batch[0]["args"].get("parameter_name")
+    if code == "RELATIVE_NOT_ALLOWED" and param == "on_off":       # «ярче» у света без яркости
+        return "Этот свет можно только включить или выключить."
+    if code == "UNKNOWN_PARAMETER":
+        what = {"light_brightness": "яркость", "light_colour": "цвет", "light_colour_temp": "оттенок света",
+                "open_percentage": "положение", "hvac_air_flow_power": "скорость"}.get(param, "это")
+        return f"{'У этих устройств' if many else 'У этого устройства'} нельзя менять {what}."
+    if code == "DEVICE_UNREACHABLE" and many:
+        return "Устройства сейчас недоступны."
+    return FAILED_REPLIES.get(code, FAILED_REPLY)
 
 
 def quick_reply(query: str, persona: str) -> str:
@@ -1086,6 +1122,12 @@ class Assistant:
                 break
             # ответ на уточнение («на кухне» после «включи свет») — глагол берём из прошлой фразы
             said = query if quick_reply(query, persona) != "Готово." or not past else past[-1][0] + " " + query
+            # все вызовы отклонены одной и той же ошибкой — модель лишь перескажет её, а второй раунд стоит секунды
+            codes = {json.loads(e["result"]).get("error") for e in batch if '"fail"' in e["result"]}
+            if quick and batch and len(codes) == 1 and all('"fail"' in e["result"] for e in batch):
+                turn.reply = fail_reply(codes.pop(), batch)
+                turn.quick = True
+                break
             if quick and quick_covers(said, batch) and \
                     all(e["function"] != "get_device_parameter" and '"success"' in e["result"] for e in batch):
                 turn.reply = quick_reply(said, persona)
