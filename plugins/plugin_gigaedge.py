@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 journal = logging.getLogger("rooms")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GE_DIR = os.path.join(ROOT, "models", "gigaedge")
+START_MARK = "=== запуск llama-server"
 
 # слова, по которым незнакомая фраза похожа на команду дому (режим fallback)
 HOME_WORDS = re.compile(
@@ -40,7 +41,7 @@ HOME_WORDS = re.compile(
     r"розетк|телевизор|чайник|бойлер|температур|влажност|яркост|сценари|кран|клапан|датчик)\w*", re.I)
 
 _state = {"proc": None, "log": deque(maxlen=60), "house": ge.House(), "house_error": "", "lock": threading.Lock(),
-          "assistant": None, "client": None, "warm_key": None, "last": deque(maxlen=20), "started": 0.0}
+          "assistant": None, "client": None, "server_error": "", "warm_key": None, "last": deque(maxlen=20), "started": 0.0}
 
 
 def start(core: VACore):
@@ -112,6 +113,7 @@ def _spawn(o):
             "-fa", "on", "--swa-full", "--special", "--no-webui", "--temp", "0"]
     args += (o.get("extra_args") or "").split()
     logger.info("GigaEdge: " + " ".join(args))
+    _state["log"].append(f"{START_MARK} {time.strftime('%H:%M:%S')} ===")
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                             cwd=os.path.dirname(binp), preexec_fn=_pdeathsig)
 
@@ -122,30 +124,70 @@ def _spawn(o):
     return proc
 
 
+def _log_tail(n=4):
+    lines = list(_state["log"])
+    marks = [i for i, x in enumerate(lines) if x.startswith(START_MARK)]
+    lines = [x for x in lines[marks[-1] + 1 if marks else 0:] if x.strip()]
+    return " | ".join(lines[-n:]) or "журнал пуст"
+
+
+def _wait_health(client, proc, limit=120):
+    for _ in range(limit):
+        if client.health():
+            return
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(f"llama-server завершился при запуске (код {proc.returncode}): {_log_tail()}")
+        time.sleep(1)
+    raise RuntimeError(f"llama-server не ответил за {limit} с: {_log_tail()}")
+
+
 def _boot(core, o):
-    try:
-        if not (o.get("server_url") or "").strip():
-            _state["proc"] = _spawn(o)
+    """Запуск и присмотр: упавший llama-server перезапускается (не больше 5 раз за 10 минут)."""
+    own = not (o.get("server_url") or "").strip()
+    client = ge.LlamaClient(_url(o), timeout=float(o.get("timeout_sec", 25)))
+    _state["client"] = client
+    _state["assistant"] = ge.Assistant(client, history_sec=float(o.get("history_sec", 45)))
+    restarts = deque(maxlen=5)
+    first = True
+    while True:
+        try:
+            if own:
+                _state["proc"] = _spawn(o)
             _state["started"] = time.time()
-        client = ge.LlamaClient(_url(o), timeout=float(o.get("timeout_sec", 25)))
-        _state["client"] = client
-        _state["assistant"] = ge.Assistant(client, history_sec=float(o.get("history_sec", 45)))
-        for _ in range(120):
-            if client.health():
-                break
-            proc = _state["proc"]
-            if proc is not None and proc.poll() is not None:
-                raise RuntimeError(f"llama-server завершился (код {proc.returncode}): "
-                                   + " | ".join(list(_state["log"])[-3:]))
-            time.sleep(1)
-        else:
-            raise RuntimeError("llama-server не ответил за 2 минуты")
-        journal.info(f"GigaEdge: модель загружена за {time.time() - _state['started']:.1f} с")
-        _refresh_house(core, force=True)
-        _warm(core, None)
-    except Exception as e:
-        _state["house_error"] = str(e)
-        journal.warning(f"GigaEdge: {e}")
+            _wait_health(client, _state["proc"])
+            _state["server_error"] = ""
+            journal.info(f"GigaEdge: модель загружена за {time.time() - _state['started']:.1f} с")
+            if first:
+                try:
+                    _refresh_house(core, force=True)
+                except Exception as e:
+                    _state["house_error"] = str(e)
+                    journal.warning(f"GigaEdge: дом не прочитан: {e}")
+            first = False
+            _state["warm_key"] = None
+            _warm(core, None)
+        except FileNotFoundError as e:
+            _state["server_error"] = str(e)
+            journal.warning(f"GigaEdge: {e}")
+            return
+        except Exception as e:
+            _state["server_error"] = str(e)
+            journal.warning(f"GigaEdge: {e}")
+        if not own:
+            return
+        proc = _state["proc"]
+        if proc is not None:
+            proc.wait()
+            _state["server_error"] = f"llama-server упал (код {proc.returncode}): {_log_tail()}"
+            journal.warning("GigaEdge: " + _state["server_error"])
+        now = time.time()
+        restarts.append(now)
+        if len(restarts) == restarts.maxlen and now - restarts[0] < 600:
+            _state["server_error"] += " — перезапуски прекращены (5 за 10 минут)"
+            journal.warning("GigaEdge: llama-server падает раз за разом, перезапуски прекращены")
+            return
+        time.sleep(5)
+        journal.info("GigaEdge: перезапускаю llama-server")
 
 
 def _ready():
@@ -206,7 +248,14 @@ def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=
     """Синхронно: фраза -> модель -> вызовы -> ответ. Для веб-интерфейса и потоков плагина."""
     o = core.plugin_options(modname)
     if _state["assistant"] is None:
-        raise RuntimeError(_state["house_error"] or "GigaEdge выключен или ещё загружается")
+        raise RuntimeError(_state["server_error"] or "GigaEdge выключен в настройках")
+    if not _state["client"].health():
+        proc = _state["proc"]
+        if _state["server_error"]:
+            raise RuntimeError(_state["server_error"])
+        if proc is not None and proc.poll() is None:
+            raise RuntimeError("модель ещё загружается")
+        raise RuntimeError(f"llama-server не отвечает по {_state['client'].url}")
     house = _refresh_house(core)
     if not house.devices:
         raise RuntimeError("в описании дома нет устройств")
@@ -313,7 +362,7 @@ def status(core) -> dict:
     return {"enabled": bool(o.get("enabled")), "mode": o.get("mode"), "dry_run": bool(o.get("dry_run")),
             "running": _state["assistant"] is not None and _state["client"].health(),
             "external": bool((o.get("server_url") or "").strip()), "rss_mb": rss,
-            "error": _state["house_error"], "devices": len(house.devices), "source": house.source, "scene": house.text,
+            "error": "; ".join(x for x in (_state["server_error"], _state["house_error"]) if x), "devices": len(house.devices), "source": house.source, "scene": house.text,
             "issues": house.issues[:20], "server_log": list(_state["log"])[-15:], "last": list(_state["last"]),
             "files": {"server_bin": os.path.isfile(o.get("server_bin", "")),
                       "model": os.path.isfile(o.get("model_path", ""))}}
