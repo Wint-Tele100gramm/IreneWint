@@ -88,8 +88,12 @@ build() {
 
     local j; j=$(jobs_by_memory)
     say "Сборка llama-server (потоков: $j; на RK3528 — 30-60 минут, можно оставить и уйти)"
+    # Веб-страница llama-server не нужна: без этого cmake скачивает с Hugging Face её последнюю версию,
+    # которая не подходит к этой версии llama.cpp («UI: missing required asset(s)»)
+    rm -rf "$src/build/tools/ui"
     cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON \
-        -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF >/dev/null
+        -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF >/dev/null
     cmake --build "$src/build" -j "$j" --target llama-server
     install -m 755 "$src/build/bin/llama-server" "$DEST/llama-server"
     echo "llama.cpp $LLAMA_REV + патчи giga-edge-sdk $SDK_REV" > "$DEST/BUILD"
