@@ -77,6 +77,8 @@ def main():
     ap.add_argument("--url", default="", help="адрес llama-server (по умолчанию 8091, иначе запустить свой)")
     ap.add_argument("--threads", type=int, default=3)
     ap.add_argument("--extra", default="", help="доп. аргументы llama-server")
+    ap.add_argument("--own", action="store_true", help="свой llama-server (порт 8092), даже если работает сервер Русланы")
+    ap.add_argument("--no-quick", action="store_true", help="ответ всегда формулирует модель (второй раунд)")
     a = ap.parse_args()
 
     ha_o = load_json(os.path.join(ROOT, "options", "plugin_homeassistant.json"))
@@ -89,14 +91,14 @@ def main():
     proc = None
     url = a.url or "http://127.0.0.1:8091"
     client = ge.LlamaClient(url, timeout=60)
-    if not client.health():
+    if a.own or not client.health():
         binp = ge_o.get("server_bin") or os.path.join(ROOT, "models", "gigaedge", "llama-server")
         model = ge_o.get("model_path") or os.path.join(ROOT, "models", "gigaedge", "function_calling.gguf")
         if not (os.path.isfile(binp) and os.path.isfile(model)):
             sys.exit("Нет models/gigaedge/llama-server или модели — запустите scripts/rk3528/get_gigaedge.sh")
         url = "http://127.0.0.1:8092"
         args = [binp, "-m", model, "--host", "127.0.0.1", "--port", "8092", "-c", "3072", "-t", str(a.threads),
-                "-tb", str(a.threads), "-b", "128", "-ub", "128", "-np", "1", "-fa", "on", "--swa-full", "--special",
+                "-tb", str(a.threads), "-b", "128", "-ub", "128", "-np", "1", "-fa", "on", "--swa-full", "--special", "--cache-ram", "256",
                 "--no-webui", "--temp", "0"] + a.extra.split()
         print("Запускаю:", " ".join(args))
         t0 = time.time()
@@ -109,12 +111,17 @@ def main():
             time.sleep(0.3)
         report["load_sec"] = round(time.time() - t0, 2)
         print(f"Модель загружена за {report['load_sec']} с, память {rss_mb(proc.pid)} МБ")
+        with open("/tmp/gigaedge-bench-server.log", errors="replace") as f:
+            for ln in f:
+                if "system_info" in ln or "n_threads" in ln:
+                    print("  " + ln.strip()[:300])
+                    report.setdefault("system_info", []).append(ln.strip())
     try:
         ha = ge.HaRest(ha_o.get("url"), ha_o.get("token"))
         house = ha.load_house(ge.House(), exclude=ge_o.get("exclude") or [],
                               scenario_prefix=ge_o.get("scenario_prefix", "Сценарий"),
                               with_area_only=bool(ge_o.get("with_area_only")),
-                              assist_only=bool(ge_o.get("assist_only", True)))
+                              assist_only=bool(ge_o.get("assist_only", True)), rename=ge_o.get("rename") or [])
         print(f"\nДом глазами модели ({len(house.devices)} устройств, {len(house.text)} знаков; {house.source}):\n{house.text}")
         for i in house.issues:
             print("  пропущено:", i)
@@ -129,18 +136,20 @@ def main():
         print("\n" + ("ВЫПОЛНЯЮ в Home Assistant" if a.execute else "Без выполнения в Home Assistant (--execute — выполнять)"))
         totals = []
         for q in phrases:
-            turn = assistant.ask(q, system, house, ex, use_history=False)
+            turn = assistant.ask(q, system, house, ex, use_history=False, quick=not a.no_quick, persona=a.persona)
             d = turn.as_dict()
             report["results"].append(d)
             totals.append(d["total_ms"])
             print(f"\n«{q}» — {d['total_ms'] / 1000:.2f} с (модель {d['llm_ms'] / 1000:.2f} с)")
             for x in d["log"]:
                 if "call" in x:
-                    print(f"   вызов  {x['call'].replace(ge.CALL, '')}  [{x['entity']}]  -> {x['result']}")
+                    print(f"   вызов  {x['call'].replace(ge.CALL, '')}  [{x['entity']}]  -> {x['result']}"
+                          f"  (на {x.get('ms', 0) / 1000:.1f} с)")
                 else:
                     print(f"   модель промпт {x['prompt_tokens']} ток. / {x['prompt_ms'] or 0:.0f} мс, "
                           f"ответ {x['gen_tokens']} ток. / {x['gen_ms'] or 0:.0f} мс")
-            print(f"   ответ  «{d['reply']}»" + (f"  (ошибка: {d['error']})" if d["error"] else ""))
+            print(f"   ответ  «{d['reply']}»" + (" (быстрый)" if d["quick"] else "")
+                  + (" (ждёт ответа)" if d["await_user"] else "") + (f"  (ошибка: {d['error']})" if d["error"] else ""))
         if totals:
             totals.sort()
             print(f"\nИтого {len(totals)} фраз: медиана {totals[len(totals) // 2] / 1000:.2f} с, "

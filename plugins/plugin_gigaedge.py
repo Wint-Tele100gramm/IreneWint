@@ -66,6 +66,8 @@ def start(core: VACore):
             "exclude": [],               # маски entity_id, которые модели не показывать: ["switch.*_led", ...]
             "with_area_only": False,
             "assist_only": True,         # только сущности, открытые для Assist (как в SDK)
+            "rename": [],                # «entity_id=Имя»: как назвать устройство для модели
+            "quick_reply": True,         # всё удалось — ответ из фразы, без второго раунда модели
             "refresh_minutes": 5,
             "timeout_sec": 25,
             "history_sec": 45,
@@ -110,7 +112,8 @@ def _spawn(o):
     args = [binp, "-m", model, "--host", "127.0.0.1", "--port", str(int(o.get("port", 8091))),
             "-c", str(int(o.get("ctx", 3072))), "-t", str(int(o.get("threads", 3))),
             "-tb", str(int(o.get("threads", 3))), "-b", "128", "-ub", "128", "-np", "1",
-            "-fa", "on", "--swa-full", "--special", "--no-webui", "--temp", "0"]
+            "-fa", "on", "--swa-full", "--special", "--no-webui", "--temp", "0",
+            "--cache-ram", "256"]   # кэш промптов по комнатам (своя строка «Ты стоишь в …»)
     args += (o.get("extra_args") or "").split()
     logger.info("GigaEdge: " + " ".join(args))
     _state["log"].append(f"{START_MARK} {time.strftime('%H:%M:%S')} ===")
@@ -213,7 +216,8 @@ def _refresh_house(core, force=False):
         if not ha.token:
             raise RuntimeError("Home Assistant не настроен (токен в настройках plugin_homeassistant)")
         ha.load_house(house, exclude=o.get("exclude") or [], scenario_prefix=o.get("scenario_prefix", ""),
-                      with_area_only=bool(o.get("with_area_only")), assist_only=bool(o.get("assist_only", True)))
+                      with_area_only=bool(o.get("with_area_only")), assist_only=bool(o.get("assist_only", True)),
+                      rename=o.get("rename") or [])
         _state["house_error"] = ""
         for issue in house.issues[:10]:
             journal.info(f"GigaEdge: {issue}")
@@ -263,7 +267,8 @@ def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=
     system = ge.system_prompt(o.get("persona", ""), room)
     dry = o.get("dry_run", False) if dry_run is None else dry_run
     ex = ge.Executor(house, _HA(core), dry_run=dry)
-    turn = _state["assistant"].ask(text, system, house, ex, key=key, use_history=use_history)
+    turn = _state["assistant"].ask(text, system, house, ex, key=key, use_history=use_history,
+                                   quick=bool(o.get("quick_reply", True)), persona=o.get("persona", ""))
     d = turn.as_dict()
     d.update(room=room, dry_run=dry, devices=len(house.devices))
     _state["last"].appendleft(dict(d, time=time.strftime("%H:%M:%S")))
@@ -299,11 +304,11 @@ def handle(core: VACore, text: str, fallback=None, source="") -> bool:
         calls = "; ".join(f"{x['call'].replace(ge.CALL, '')} -> {x['result']}" for x in d["log"] if "call" in x)
         journal.info(f"GigaEdge{' (без выполнения)' if d['dry_run'] else ''} {d['total_ms'] / 1000:.1f} с: "
                      f"«{text}» -> {calls or 'без вызовов'} -> «{turn.reply}»")
-        if not turn.acted and fallback is not None and not turn.reply.endswith("?"):
+        if not turn.acted and fallback is not None and not turn.await_user:
             in_room(fallback)                 # модель отказалась — пусть решают правила / Gemini
             return
         reply = turn.reply or "Готово"
-        if reply.endswith("?"):
+        if turn.await_user:
             in_room(lambda: _ask_followup(core, reply, key))
         else:
             in_room(lambda: core.say(reply))

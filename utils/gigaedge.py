@@ -15,6 +15,7 @@ import fnmatch
 import json
 import logging
 import math
+import queue
 import re
 import threading
 import time
@@ -29,6 +30,7 @@ SCENE_SEP = "<sep>"
 CALL = "<start_function_call>"
 ARG_SEP = "<arg_sep>"
 STOPS = ["<|message_sep|>", "</s>"]
+AWAIT = "<await_user>"            # модель задала вопрос и ждёт ответа
 
 PERSONAS = {
     "male/informal": "Ты — мужской персонаж. Обращайся к пользователю на «ты».",
@@ -173,12 +175,13 @@ def result_text(value=None, error=None, has_value=False) -> str:
 
 # ---------------------------------------------------------------- дом
 class Device:
-    __slots__ = ("entity_id", "domain", "name", "area", "category", "features", "alias")
+    __slots__ = ("entity_id", "domain", "name", "area", "category", "features", "alias", "kind")
 
     def __init__(self, entity_id, domain, name, area, category):
         self.entity_id, self.domain, self.name, self.area, self.category = entity_id, domain, name, area, category
         self.features = {}      # параметр -> (можно писать, можно читать)
         self.alias = ""
+        self.kind = ""          # имя по типу — для устройств, названных как комната («Детская» [Детская])
 
     @property
     def scenario(self):
@@ -264,7 +267,25 @@ def device_from_state(st: dict, area: str):
         f["online"] = (False, True)
     d = Device(eid, domain, name, area or "", cat)
     d.features = f
+    d.kind = _kind_name(eid, domain, dc, attrs)
     return d
+
+
+def _kind_name(eid, domain, dc, attrs) -> str:
+    if domain == "climate":
+        modes = set(attrs.get("hvac_modes") or [])
+        if "cool" in modes or "heat_cool" in modes:
+            return "Кондиционер"
+        if re.search(r"radiat|termogol|trv|batare|radiator", eid):
+            return "Радиатор"
+        if re.search(r"pol|floor", eid):
+            return "Тёплый пол"
+        return "Отопление"
+    if domain == "sensor":
+        return "Влажность" if dc == "humidity" else "Температура"
+    return {"light": "Свет", "switch": "Выключатель", "input_boolean": "Выключатель", "fan": "Вентилятор",
+            "humidifier": "Увлажнитель", "vacuum": "Пылесос", "media_player": "Телевизор",
+            "cover": "Шторы", "valve": "Кран"}.get(domain, "")
 
 
 def read_value(d: Device, st: dict, param: str):
@@ -410,7 +431,11 @@ class House:
         self._next = {}
 
     def build(self, states: list, areas: dict, exclude=(), scenario_prefix="Сценарий", with_area_only=False,
-              max_chars=18000):
+              max_chars=18000, rename=None):
+        """rename — {entity_id: имя} или список строк «entity_id=Имя» из настроек."""
+        if isinstance(rename, (list, tuple)):
+            rename = dict(x.split("=", 1) for x in rename if isinstance(x, str) and "=" in x)
+        rename = {k.strip(): v.strip() for k, v in (rename or {}).items() if k.strip() and v.strip()}
         devices, issues = [], []
         for st in states:
             eid = st.get("entity_id", "")
@@ -421,9 +446,14 @@ class House:
                 continue
             d = device_from_state(st, area)
             if d is not None:
+                if eid in rename:
+                    d.name = rename[eid]
                 # «Спальня Люстра» [Спальня] -> «Люстра» [Спальня]: имя устройства в HA часто начинается с комнаты
-                if d.area and d.name.lower().startswith(d.area.lower() + " ") and len(d.name) > len(d.area) + 1:
+                elif d.area and d.name.lower().startswith(d.area.lower() + " ") and len(d.name) > len(d.area) + 1:
                     d.name = d.name[len(d.area) + 1:].strip()
+                # «Детская» [Детская] — имя ничего не говорит: «Кондиционер» [Детская]
+                elif d.area and d.name.lower() == d.area.lower() and d.kind:
+                    d.name = d.kind
                 devices.append(d)
         # как в SDK: имя и зона должны однозначно выбирать устройство своего домена
         key = lambda d: (d.domain, d.name.lower(), d.area.lower())          # noqa: E731
@@ -734,24 +764,100 @@ class LlamaClient:
                 return -1
         return self._bos
 
-    def complete(self, prompt: str, n_predict=256, warm=False) -> dict:
+    def complete(self, prompt: str, n_predict=1024, warm=False, on_text=None) -> dict:
+        """Генерация. on_text(весь текст до сих пор) вызывается по мере выдачи — так вызовы можно выполнять,
+        не дожидаясь конца ответа. Нужен llama-server с --special (служебные токены в тексте)."""
         bos = self.bos()
         body = {"prompt": ([bos, prompt] if bos >= 0 else prompt), "n_predict": 0 if warm else n_predict,
                 "temperature": 0, "top_k": 1, "top_p": 1.0, "stop": STOPS, "cache_prompt": True,
-                "return_tokens": True, "stream": False}
-        r = self._post("/completion", body)
-        text = r.get("content", "")
-        toks = r.get("tokens") or []
-        if toks and "<" not in text:
-            # сервер запущен без --special: служебные токены не видны в content — раскроем их сами
-            try:
-                text = self._post("/detokenize", {"tokens": toks}, 5).get("content", text)
-            except Exception:
-                pass
+                "return_tokens": True, "stream": bool(on_text) and not warm}
+        if not body["stream"]:
+            r = self._post("/completion", body)
+            text = r.get("content", "")
+            toks = r.get("tokens") or []
+            if toks and "<" not in text:
+                # сервер запущен без --special: служебные токены не видны в content — раскроем их сами
+                try:
+                    text = self._post("/detokenize", {"tokens": toks}, 5).get("content", text)
+                except Exception:
+                    pass
+        else:
+            text, r = "", {}
+            with self._session.post(self.url + "/completion", json=body, stream=True,
+                                    timeout=(5, self.timeout)) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines(decode_unicode=False):
+                    if not line.startswith(b"data: "):
+                        continue
+                    chunk = json.loads(line[6:].decode("utf-8"))
+                    piece = chunk.get("content", "")
+                    if piece:
+                        text += piece
+                        on_text(text)
+                    if chunk.get("stop"):
+                        r = chunk
+                        break
         t = r.get("timings") or {}
         return {"text": text, "prompt_n": t.get("prompt_n"), "prompt_ms": t.get("prompt_ms"),
                 "predicted_n": t.get("predicted_n"), "predicted_ms": t.get("predicted_ms"),
                 "cached": r.get("tokens_cached")}
+
+
+# ---------------------------------------------------------------- короткий ответ без второго раунда модели
+_PAST = {"включи": "включил", "выключи": "выключил", "отключи": "отключил", "подключи": "подключил",
+         "переключи": "переключил", "зажги": ("зажёг", "зажгла"), "погаси": "погасил", "открой": "открыл",
+         "закрой": "закрыл", "приоткрой": "приоткрыл", "прикрой": "прикрыл", "сделай": "сделал",
+         "поставь": "поставил", "установи": "установил", "выстави": "выставил", "убавь": "убавил",
+         "прибавь": "прибавил", "увеличь": "увеличил", "уменьши": "уменьшил", "повысь": "повысил",
+         "понизь": "понизил", "подними": ("поднял", "подняла"), "опусти": "опустил", "запусти": "запустил",
+         "останови": "остановил", "верни": "вернул", "задай": "задал", "измени": "изменил", "смени": "сменил"}
+
+
+_VERB_PARAMS = {
+    "on_off": {"включи", "выключи", "отключи", "подключи", "переключи", "зажги", "погаси", "запусти", "останови"},
+    "open": {"открой", "закрой", "приоткрой", "прикрой", "подними", "опусти"},
+}
+_PARAM_FAMILY = {"on_off": "on_off", "vacuum_cleaner_status": "on_off", "light_brightness": "on_off",
+                 "open_set": "open", "open_percentage": "open"}
+
+
+def quick_covers(query: str, batch: list) -> bool:
+    """Каждому глаголу фразы («выключи», «закрой») соответствует хотя бы один вызов того же рода —
+    иначе модель сделала не всё, и ответ пусть формулирует она сама."""
+    words = {w.lower().rstrip(",.!?") for w in query.split()}
+    words |= {w[:-2] for w in words if w.endswith("те")}
+    done = {_PARAM_FAMILY.get(e["args"].get("parameter_name"), "other") for e in batch}
+    for family, verbs in _VERB_PARAMS.items():
+        if words & verbs and family not in done:
+            return False
+    return True
+
+
+def quick_reply(query: str, persona: str) -> str:
+    """«выключи свет на кухне и закрой жалюзи» -> «Выключила свет на кухне и закрыла жалюзи.»"""
+    female = persona.startswith("female")
+    formal = persona.endswith("/formal")
+    words = re.sub(r"[.!?]+$", "", query.strip()).split()
+    changed = False
+    for i, w in enumerate(words):
+        low = w.lower()
+        if low.endswith("те") and formal and low[:-2] in _PAST:     # «включите»
+            low = low[:-2]
+        past = _PAST.get(low)
+        if past is None:
+            continue
+        if isinstance(past, tuple):
+            past = past[1] if female else past[0]
+        elif female:
+            past += "а"
+        words[i] = past
+        changed = True
+    if not changed or not words:
+        return "Готово."
+    text = " ".join(words)
+    if words[0].lower() in ("пожалуйста", "ну", "а", "давай"):
+        text = " ".join(words[1:]) if len(words) > 1 else text
+    return text[:1].upper() + text[1:] + "."
 
 
 # ---------------------------------------------------------------- исполнение хода
@@ -763,6 +869,8 @@ class Turn:
         self.reply = ""
         self.error = ""
         self.calls = 0
+        self.await_user = False   # модель ждёт ответа (<await_user> или вопрос)
+        self.quick = False        # ответ построен из фразы, без второго раунда модели
         self.started = time.time()
         self.llm_ms = 0.0
 
@@ -772,6 +880,7 @@ class Turn:
 
     def as_dict(self):
         return {"query": self.query, "reply": self.reply, "error": self.error, "calls": self.calls,
+                "await_user": self.await_user, "quick": self.quick,
                 "llm_ms": round(self.llm_ms), "total_ms": round((time.time() - self.started) * 1000),
                 "log": self.log}
 
@@ -875,7 +984,7 @@ _NO_VALUE = object()
 class Assistant:
     """Ход диалога: модель -> вызовы -> результаты -> ответ. История — по комнатам, 45 с, 2 хода."""
 
-    def __init__(self, client: LlamaClient, max_rounds=6, max_calls=20, history_sec=45, history_turns=2):
+    def __init__(self, client: LlamaClient, max_rounds=6, max_calls=64, history_sec=45, history_turns=2):
         self.client = client
         self.max_rounds, self.max_calls = max_rounds, max_calls
         self.history_sec, self.history_turns = history_sec, history_turns
@@ -900,42 +1009,87 @@ class Assistant:
         except Exception as e:
             logger.info(f"GigaEdge: прогрев не удался ({e})")
 
-    def ask(self, query: str, system: str, house: House, executor: Executor, key="local", use_history=True) -> Turn:
+    def ask(self, query: str, system: str, house: House, executor: Executor, key="local", use_history=True,
+            quick=True, persona="female/informal") -> Turn:
+        """quick — если модель только меняла устройства и всё удалось, ответ строится из фразы сразу,
+        без второго раунда модели (он стоит секунды: модель перечитывает все вызовы и результаты)."""
         turn = Turn(query)
         past = self.history(key) if use_history else []
         failed = {}
         for _ in range(self.max_rounds):
             prompt = render_prompt(system, house.text, past, query, turn.steps)
+            batch, stop = [], []
+            jobs = queue.Queue()
+
+            def submit(call):
+                name, args, raw = call
+                if stop:
+                    return
+                if turn.calls >= self.max_calls:
+                    stop.append(FAILED_REPLY)
+                    return
+                if raw in failed:          # модель повторяет вызов, который дом уже отклонил
+                    stop.append(FAILED_REPLIES.get(failed[raw], FAILED_REPLY))
+                    return
+                turn.calls += 1
+                entry = {"call": raw, "function": name, "args": args, "result": None,
+                         "entity": getattr(house.devices.get(args.get("device_id", "")), "entity_id", None)}
+                batch.append(entry)
+                jobs.put(entry)
+
+            def worker():
+                while True:
+                    entry = jobs.get()
+                    if entry is None:
+                        return
+                    entry["result"] = executor.run(entry["function"], entry["args"])
+                    entry["ms"] = round((time.time() - turn.started) * 1000)
+
+            seen = [0]
+
+            def on_text(text):
+                # вызов готов, когда начался следующий: выполняем его, пока модель пишет остальные
+                done = text[:text.rindex(CALL)] if CALL in text else ""
+                calls = parse_calls(done)
+                for c in calls[seen[0]:]:
+                    submit(c)
+                seen[0] = max(seen[0], len(calls))
+
+            th = threading.Thread(target=worker, name="gigaedge-calls", daemon=True)
+            th.start()
             t0 = time.time()
-            r = self.client.complete(prompt)
+            try:
+                r = self.client.complete(prompt, on_text=on_text)
+                calls = parse_calls(r["text"])
+                for c in calls[seen[0]:]:
+                    submit(c)
+            finally:
+                jobs.put(None)
+                th.join()
             turn.llm_ms += (time.time() - t0) * 1000
             turn.log.append({"model": r["text"], "prompt_tokens": r["prompt_n"], "prompt_ms": r["prompt_ms"],
                              "gen_tokens": r["predicted_n"], "gen_ms": r["predicted_ms"],
                              "ms": round((time.time() - t0) * 1000)})
-            calls = parse_calls(r["text"])
+            turn.log.extend(batch)
+            for e in batch:
+                turn.steps.append((e["call"], e["result"]))
+                if '"fail"' in e["result"]:
+                    failed[e["call"]] = json.loads(e["result"]).get("error", "")
+            if stop:
+                turn.reply = stop[0]
+                break
             if not calls:
                 turn.reply = clean_reply(r["text"])
+                turn.await_user = AWAIT in r["text"] or turn.reply.endswith("?")
                 if CALL in r["text"]:
                     turn.error = "модель вернула вызов, который не разобрать"
                 break
-            stop = None
-            for name, args, raw in calls:
-                if turn.calls >= self.max_calls:
-                    stop = FAILED_REPLY
-                    break
-                if raw in failed:          # модель повторяет вызов, который дом уже отклонил
-                    stop = FAILED_REPLIES.get(failed[raw], FAILED_REPLY)
-                    break
-                result = executor.run(name, args)
-                turn.calls += 1
-                d = house.devices.get(args.get("device_id", ""))
-                turn.log.append({"call": raw, "function": name, "args": args, "result": result,
-                                 "entity": d.entity_id if d else None})
-                turn.steps.append((raw, result))
-                if '"fail"' in result:
-                    failed[raw] = json.loads(result).get("error", "")
-            if stop:
-                turn.reply = stop
+            # ответ на уточнение («на кухне» после «включи свет») — глагол берём из прошлой фразы
+            said = query if quick_reply(query, persona) != "Готово." or not past else past[-1][0] + " " + query
+            if quick and quick_covers(said, batch) and \
+                    all(e["function"] != "get_device_parameter" and '"success"' in e["result"] for e in batch):
+                turn.reply = quick_reply(said, persona)
+                turn.quick = True
                 break
         else:
             turn.reply = turn.reply or FAILED_REPLY
