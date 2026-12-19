@@ -692,6 +692,8 @@ class HaRest:
                 out[cmd] = msg["result"]
         area_names = {a["area_id"]: a.get("name") or "" for a in out["config/area_registry/list"]}
         dev_area = {d["id"]: d.get("area_id") for d in out["config/device_registry/list"]}
+        dev_name = {d["id"]: (d.get("name_by_user") or d.get("name") or "").strip()
+                    for d in out["config/device_registry/list"]}
         reg = {}
         for e in out["config/entity_registry/list"]:
             area_id = e.get("area_id") or dev_area.get(e.get("device_id"))
@@ -701,7 +703,8 @@ class HaRest:
                                    "expose": conv.get("should_expose"),
                                    # «Реле туалета Люстра» = устройство «Реле туалета» + сущность «Люстра»
                                    "own": (e.get("name") or e.get("original_name") or "")
-                                   if e.get("has_entity_name") else ""}
+                                   if e.get("has_entity_name") else "",
+                                   "device_name": dev_name.get(e.get("device_id"), "")}
         return reg
 
     def state(self, entity_id):
@@ -747,6 +750,13 @@ class HaRest:
         if assist_only and has_expose:
             house.source += ", только доступные Assist"
         short = {eid: r["own"] for eid, r in reg.items() if r.get("own")}
+        # имя задано целиком («Реле туалета Туалет»), но начинается с имени устройства «Реле туалета»
+        for st in keep:
+            r = reg.get(st["entity_id"]) or {}
+            dn = (r.get("device_name") or "").strip()
+            full = ((st.get("attributes") or {}).get("friendly_name") or "").strip()
+            if dn and full.lower().startswith(dn.lower() + " ") and len(full) > len(dn) + 1:
+                short[st["entity_id"]] = full[len(dn) + 1:].strip()
         return house.build(keep, areas, short=short, **kw)
 
 
