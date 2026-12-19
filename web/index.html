@@ -108,6 +108,8 @@ audio { height: 32px; max-width: 100%; }
   .pair { grid-template-columns: 1fr auto; } .sys { display: none; }
   .grid { grid-template-columns: 1fr; }
 }
+pre.ge{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:320px;overflow:auto;background:var(--bg2,rgba(127,127,127,.08));padding:8px;border-radius:6px}
+.ge-step{font-family:monospace;font-size:12px;margin:2px 0;word-break:break-all}
 </style>
 </head>
 <body>
@@ -219,6 +221,25 @@ audio { height: 32px; max-width: 100%; }
       <p class="hint">Регулярный перезапуск освобождает память, которую Руслана со временем копит (кэш, фрагментация) —
         полезно на приставке с 1 ГБ.</p>
     </div>
+    <h2>GigaEdge (тест)</h2>
+    <div class="card" id="geCard">
+      <div class="sub" id="geStatus">…</div>
+      <div class="row">
+        <input type="text" id="geText" placeholder="Фраза, например: выключи свет на кухне и закрой жалюзи" style="flex:1;min-width:220px">
+        <input type="text" id="geRoom" placeholder="Комната (зона HA)" style="width:160px">
+      </div>
+      <div class="row">
+        <label class="row" style="margin:0"><input type="checkbox" id="geDry" checked> Не выполнять в Home Assistant</label>
+        <button class="btn primary" id="geRun">Спросить модель</button>
+        <button class="btn" id="geRefresh">Перечитать дом</button>
+      </div>
+      <div id="geOut"></div>
+      <details class="fold"><summary>Дом глазами модели <span class="sub" id="geDevCount"></span></summary><pre class="ge" id="geScene"></pre></details>
+      <details class="fold"><summary>Последние запросы</summary><div id="geLast"></div></details>
+      <details class="fold"><summary>Журнал llama-server</summary><pre class="ge" id="geLog"></pre></details>
+      <p class="hint">Модель — GigaEdge-LLM (Сбер, MIT). Установка: <code>bash scripts/rk3528/get_gigaedge.sh</code>, затем
+        «Настройки» → «Локальная модель умного дома» → включить и перезапустить Руслану.</p>
+    </div>
   </section>
 
   <section class="tab" id="tab-log">
@@ -328,7 +349,7 @@ function openTab(name) {
   if (name === "scenes") loadScenes();
   if (name === "log" && $("#dumpsBox").open) loadDumps();
   clearInterval(openTab.mon);
-  if (name === "system") { loadMonitor(true); openTab.mon = setInterval(() => loadMonitor(false), 5000); }
+  if (name === "system") { loadMonitor(true); loadGiga(); openTab.mon = setInterval(() => loadMonitor(false), 5000); }
 }
 $("#dumpsBox").addEventListener("toggle", () => { if ($("#dumpsBox").open) loadDumps(); });
 $("#nav").addEventListener("click", e => { if (e.target.dataset.tab) openTab(e.target.dataset.tab); });
@@ -779,6 +800,38 @@ $("#restartNow").addEventListener("click", async () => {
   if (!confirm("Перезапустить Руслану? Около минуты она не будет отвечать, музыка остановится.")) return;
   await act(call("server.restart"), "Перезапускаю… страница переподключится сама");
 });
+
+// ---------------------------------------------------------------- GigaEdge (тест)
+function geTurn(d) {
+  const box = el("div", { class: "card", style: "margin:8px 0" });
+  box.append(el("div", {}, el("b", {}, "«" + d.query + "» → «" + (d.reply || "—") + "»")));
+  box.append(el("div", { class: "sub" }, `${(d.total_ms / 1000).toFixed(1)} с, модель ${(d.llm_ms / 1000).toFixed(1)} с, вызовов ${d.calls}` +
+    (d.room ? `, комната ${d.room}` : "") + (d.dry_run ? ", без выполнения" : "") + (d.error ? ", ошибка: " + d.error : "")));
+  for (const x of d.log || []) {
+    if (x.call) box.append(el("div", { class: "ge-step" }, "→ " + x.call.replace("<start_function_call>", "") + (x.entity ? "  [" + x.entity + "]" : "") + "  ⇒ " + x.result));
+    else box.append(el("div", { class: "ge-step sub" }, `модель: ${x.prompt_tokens ?? "?"} ток. промпта за ${Math.round(x.prompt_ms ?? 0)} мс, ${x.gen_tokens ?? "?"} ток. ответа за ${Math.round(x.gen_ms ?? 0)} мс: ` + x.model));
+  }
+  return box;
+}
+function renderGiga(s) {
+  const st = !s.enabled ? "выключено в настройках" : s.running ? `работает${s.rss_mb ? ", память " + s.rss_mb + " МБ" : ""}` : "не запущено";
+  $("#geStatus").textContent = `Модель: ${st}. Режим: ${s.mode === "primary" ? "основной" : "запасной"}${s.dry_run ? ", без выполнения" : ""}. Устройств в описании: ${s.devices}.` +
+    (s.error ? " Ошибка: " + s.error : "") + (!s.files.server_bin || !s.files.model ? " Не установлено: запустите scripts/rk3528/get_gigaedge.sh" : "");
+  $("#geScene").textContent = s.scene + (s.issues.length ? "\n\nПропущено:\n" + s.issues.join("\n") : "");
+  $("#geDevCount").textContent = s.devices ? `(${s.devices})` : "";
+  $("#geLog").textContent = s.server_log.join("\n");
+  $("#geLast").replaceChildren(...s.last.map(d => { const b = geTurn(d); b.prepend(el("div", { class: "sub" }, d.time)); return b; }));
+}
+async function loadGiga() { try { renderGiga(await call("gigaedge.status")); } catch (e) { $("#geStatus").textContent = String(e.message || e); } }
+$("#geRun").addEventListener("click", async () => {
+  const text = $("#geText").value.trim(); if (!text) return toast("Введите фразу");
+  $("#geRun").disabled = true;
+  try { const d = await act(call("gigaedge.test", { text, dry_run: $("#geDry").checked, room: $("#geRoom").value.trim() }));
+        if (d) $("#geOut").prepend(geTurn(d)); }
+  finally { $("#geRun").disabled = false; }
+});
+$("#geText").addEventListener("keydown", e => { if (e.key === "Enter") $("#geRun").click(); });
+$("#geRefresh").addEventListener("click", async () => { const s = await act(call("gigaedge.refresh"), "Дом перечитан"); if (s) renderGiga(s); });
 
 // ---------------------------------------------------------------- настройки
 async function loadSettings() {

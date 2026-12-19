@@ -142,6 +142,23 @@ SETTINGS = [
         {"key": "history_minutes", "label": "Помнить разговор, мин", "type": "number", "live": True},
         {"key": "temperature", "label": "Фантазия (0–2)", "type": "number", "step": 0.1, "live": True},
     ]},
+    {"id": "gigaedge", "title": "Локальная модель умного дома GigaEdge (тест)", "file": "plugin_gigaedge", "fields": [
+        {"key": "enabled", "label": "Включить GigaEdge-LLM", "type": "bool",
+         "help": "Сначала установите: bash scripts/rk3528/get_gigaedge.sh. Проверка — вкладка «Система»"},
+        {"key": "mode", "label": "Режим", "type": "select", "live": True,
+         "choices": [["fallback", "Запасной: только то, что не поняли правила"],
+                     ["primary", "Основной: команды дому сначала в модель, правила — если не справилась"]]},
+        {"key": "dry_run", "label": "Не выполнять в Home Assistant (только журнал)", "type": "bool", "live": True},
+        {"key": "persona", "label": "Как модель говорит о себе", "type": "select", "live": True,
+         "choices": [["female/informal", "женский род, на «ты»"], ["female/formal", "женский род, на «вы»"],
+                     ["male/informal", "мужской род, на «ты»"], ["male/formal", "мужской род, на «вы»"]]},
+        {"key": "threads", "label": "Потоков процессора", "type": "number"},
+        {"key": "exclude", "label": "Не показывать модели (маски entity_id)", "type": "list", "live": True,
+         "help": "Через запятую, например: switch.*_led, light.test_*"},
+        {"key": "with_area_only", "label": "Только устройства с зоной (комнатой)", "type": "bool", "live": True},
+        {"key": "server_url", "label": "Адрес своего llama-server", "type": "text",
+         "help": "Пусто — Руслана сама запускает models/gigaedge/llama-server"},
+    ]},
     {"id": "server", "title": "Сервер и клиенты", "file": "rooms", "fields": [
         {"key": "token", "label": "Ключ клиентов", "type": "secret",
          "help": "Тот же ключ вписывается в настройках каждого клиента ESP32"},
@@ -543,6 +560,22 @@ class WebUI:
         d.update(uptime=int(time.time() - self.started), disk_free_mb=self.system_info().get("disk_free_mb"),
                  restart=self._restart_info())
         return d
+
+    # ---------------------------------------------------------------- GigaEdge (тест)
+    @staticmethod
+    def _gigaedge():
+        import plugins.plugin_gigaedge as ge_plugin
+        return ge_plugin
+
+    def api_gigaedge_status(self, params):
+        return self._gigaedge().status(self.core)
+
+    def api_gigaedge_test(self, params):
+        return self._gigaedge().web_test(self.core, str(params.get("text") or ""),
+                                         dry_run=bool(params.get("dry_run", True)), room=str(params.get("room") or ""))
+
+    def api_gigaedge_refresh(self, params):
+        return self._gigaedge().web_refresh(self.core)
 
     def _restart_info(self):
         o = self.server.options

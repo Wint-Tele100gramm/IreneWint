@@ -338,6 +338,30 @@ def _journal_miss(phrase):
         journal.warning(f"Home Assistant: не нашла «{phrase}» — похожих устройств нет")
 
 
+def _llm(core, source, fallback):
+    """Локальная модель GigaEdge (plugin_gigaedge, тест). source: "primary" — команда сначала в модель,
+    "miss" — правила не нашли устройство. fallback() — что сделать, если модель не справилась.
+    True — фразу взяла модель (ответит сама, в фоне)."""
+    hook = getattr(core, "smart_home_llm", None)
+    if hook is None or getattr(core, "_llm_bypass", False):
+        return False
+    text = (getattr(core, "input_cmd_full", "") or "").strip()
+    if not text:
+        return False
+    if source == "primary":
+        def fallback():                     # noqa: F811 — правила заново, мимо модели
+            core._llm_bypass = True
+            try:
+                core.execute_next(text, None)
+            finally:
+                core._llm_bypass = False
+    try:
+        return bool(hook(core, text, fallback, source))
+    except Exception as e:
+        logger.warning(f"GigaEdge: {e}")
+        return False
+
+
 def do_action(core: VACore, phrase: str, action: str):
     phrase = phrase.strip()
     # более точная команда другого плагина ("включи блютуз", "включи альбом ...") важнее общего "включи"
@@ -350,6 +374,8 @@ def do_action(core: VACore, phrase: str, action: str):
     if not phrase:
         return _ask_what(core, action)
     if not _check_ready(core):
+        return
+    if _llm(core, "primary", None):
         return
 
     allowed = None
@@ -367,7 +393,8 @@ def do_action(core: VACore, phrase: str, action: str):
         return
     if not entities:
         _journal_miss(phrase)
-        core.say(f"Не нашла устройство {phrase}")
+        if not _llm(core, "miss", lambda: core.say(f"Не нашла устройство {phrase}")):
+            core.say(f"Не нашла устройство {phrase}")
         return
     if alternatives:
         return _ask_room(core, phrase, action, alternatives)
@@ -499,6 +526,8 @@ def _service_for(domain: str, action: str):
 def all_lights(core: VACore, phrase: str, service: str):
     if not _check_ready(core):
         return
+    if _llm(core, "primary", None):
+        return
     try:
         _call_service(core, "light", service, "all")
         _say_ok(core, "Готово")
@@ -510,6 +539,8 @@ def all_lights(core: VACore, phrase: str, service: str):
 def set_brightness(core: VACore, phrase: str):
     if not _check_ready(core):
         return
+    if _llm(core, "primary", None):
+        return
     value = extract_number(phrase)
     if value is None:
         core.say("Скажите яркость в процентах, например яркость на кухне пятьдесят")
@@ -520,7 +551,8 @@ def set_brightness(core: VACore, phrase: str):
     entities, name = _find_entities(core, "свет " + where, ["light"])
     if not entities:
         _journal_miss(where)
-        core.say(f"Не нашла свет {where}")
+        if not _llm(core, "miss", lambda: core.say(f"Не нашла свет {where}")):
+            core.say(f"Не нашла свет {where}")
         return
     try:
         _call_service(core, "light", "turn_on", [e["id"] for e in entities], {"brightness_pct": value})
@@ -533,13 +565,16 @@ def set_brightness(core: VACore, phrase: str):
 def query_state(core: VACore, phrase: str):
     if not _check_ready(core):
         return
+    if _llm(core, "primary", None):
+        return
     cmd = (core.input_cmd_full or "").lower() if hasattr(core, "input_cmd_full") else ""
     want_humidity = "влажн" in cmd
     kind = "влажность" if want_humidity else ("температура" if "темпер" in cmd or "градус" in cmd else "")
     entities, name = _find_entities(core, f"{kind} {phrase}".strip(), QUERY_DOMAINS)
     if not entities:
         _journal_miss(phrase)
-        core.say(f"Не нашла датчик {phrase}")
+        if not _llm(core, "miss", lambda: core.say(f"Не нашла датчик {phrase}")):
+            core.say(f"Не нашла датчик {phrase}")
         return
     try:
         st = _api(core, "GET", f"states/{entities[0]['id']}")
