@@ -13,6 +13,7 @@
 # Проверить фразу без голоса: вкладка «Система» -> «GigaEdge (тест)».
 
 import ctypes
+import json
 import logging
 import os
 import re
@@ -41,7 +42,7 @@ HOME_WORDS = re.compile(
     r"розетк|телевизор|чайник|бойлер|температур|влажност|яркост|сценари|кран|клапан|датчик)\w*", re.I)
 
 _state = {"proc": None, "log": deque(maxlen=60), "house": ge.House(), "house_error": "", "lock": threading.Lock(),
-          "assistant": None, "client": None, "server_error": "", "warm_key": None, "warmed": set(), "warm_lock": threading.Lock(), "last": deque(maxlen=20), "started": 0.0}
+          "assistant": None, "client": None, "server_error": "", "warm_key": None, "warmed": set(), "warm_lock": threading.Lock(), "last": deque(maxlen=30), "started": 0.0}
 
 
 def start(core: VACore):
@@ -82,6 +83,7 @@ def start(core: VACore):
 def start_with_options(core: VACore, manifest: dict):
     o = manifest["options"]
     core.smart_home_llm = handle            # крючок для plugin_homeassistant
+    _load_last()
     prev = getattr(core, "unknown_command_handler", None)     # plugin_gemini: плагины грузятся по алфавиту
 
     def unknown(core_, text):
@@ -274,8 +276,35 @@ def _warm(core, room_name=None):
             _state["assistant"].warm(ge.system_prompt(o.get("persona", ""), rooms[0]), house.text)
 
 
+# ---------------------------------------------------------------- последние запросы (переживают перезапуск)
+LAST_FILE = os.path.join(ROOT, "data", "gigaedge_last.json")
+SOURCES = {"miss": "голос: правила не нашли устройство", "unknown": "голос: правила не поняли фразу",
+           "primary": "голос: основной режим", "followup": "голос: ответ на уточнение",
+           "": "голос: «умный дом …»"}
+
+
+def _load_last():
+    try:
+        with open(LAST_FILE, encoding="utf-8") as f:
+            _state["last"].extend(json.load(f)[:_state["last"].maxlen])
+    except (OSError, ValueError):
+        pass
+
+
+def _remember(entry):
+    _state["last"].appendleft(entry)
+    try:
+        os.makedirs(os.path.dirname(LAST_FILE), exist_ok=True)
+        tmp = LAST_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(list(_state["last"]), f, ensure_ascii=False)
+        os.replace(tmp, LAST_FILE)
+    except OSError as e:
+        logger.warning(f"GigaEdge: не сохранить последние запросы: {e}")
+
+
 # ---------------------------------------------------------------- ход
-def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=False):
+def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=False, source="тест"):
     """Синхронно: фраза -> модель -> вызовы -> ответ. Для веб-интерфейса и потоков плагина."""
     o = core.plugin_options(modname)
     if _state["assistant"] is None:
@@ -298,7 +327,7 @@ def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=
                                    quick=bool(o.get("quick_reply", True)), persona=o.get("persona", ""))
     d = turn.as_dict()
     d.update(room=room, dry_run=dry, devices=len(house.devices))
-    _state["last"].appendleft(dict(d, time=time.strftime("%H:%M:%S")))
+    _remember(dict(d, time=time.strftime("%d.%m %H:%M:%S"), source=source))
     return turn, d
 
 
@@ -322,7 +351,7 @@ def handle(core: VACore, text: str, fallback=None, source="") -> bool:
 
     def work():
         try:
-            turn, d = run_query(core, text, key=key, use_history=True)
+            turn, d = run_query(core, text, key=key, use_history=True, source=SOURCES.get(source, "голос"))
         except Exception as e:
             journal.warning(f"GigaEdge: «{text}»: {e}")
             if fallback is not None:
@@ -353,7 +382,7 @@ def _ask_followup(core, question, key):
             _state["assistant"].forget(key)
             return
         if answer and answer.strip():
-            handle(core, answer.strip())
+            handle(core, answer.strip(), source="followup")
     core.dialog_start(dialog())
 
 

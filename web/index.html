@@ -820,14 +820,16 @@ function renderGiga(s) {
   $("#geScene").textContent = s.scene + (s.issues.length ? "\n\nПропущено:\n" + s.issues.join("\n") : "");
   $("#geDevCount").textContent = s.devices ? `(${s.devices})` : "";
   $("#geLog").textContent = s.server_log.join("\n");
-  $("#geLast").replaceChildren(...s.last.map(d => { const b = geTurn(d); b.prepend(el("div", { class: "sub" }, d.time)); return b; }));
+  $("#geLast").replaceChildren(...(s.last.length ? s.last.map(d => { const b = geTurn(d); b.prepend(el("div", { class: "sub" }, d.time + (d.source ? " · " + d.source : ""))); return b; })
+    : [el("p", { class: "hint" }, s.mode === "primary" ? "Пока пусто: модель ещё не получала команд." :
+        "Пока пусто: в запасном режиме модель получает фразу, только если её не поняли правила, — значит, правила справлялись сами. Проверить модель можно здесь, выше, или голосом: «Руслана, умный дом, …».")]));
 }
 async function loadGiga() { try { renderGiga(await call("gigaedge.status")); } catch (e) { $("#geStatus").textContent = String(e.message || e); } }
 $("#geRun").addEventListener("click", async () => {
   const text = $("#geText").value.trim(); if (!text) return toast("Введите фразу");
   $("#geRun").disabled = true;
   try { const d = await act(call("gigaedge.test", { text, dry_run: $("#geDry").checked, room: $("#geRoom").value.trim() }));
-        if (d) $("#geOut").prepend(geTurn(d)); }
+        if (d) { $("#geOut").prepend(geTurn(d)); loadGiga(); } }
   finally { $("#geRun").disabled = false; }
 });
 $("#geText").addEventListener("keydown", e => { if (e.key === "Enter") $("#geRun").click(); });
