@@ -808,7 +808,7 @@ function geTurn(d) {
   box.append(el("div", { class: "sub" }, `${(d.total_ms / 1000).toFixed(1)} с, модель ${(d.llm_ms / 1000).toFixed(1)} с, вызовов ${d.calls}` +
     (d.room ? `, комната ${d.room}` : "") + (d.dry_run ? ", без выполнения" : "") + (d.quick ? ", быстрый ответ" : "") + (d.await_user ? ", ждёт ответа" : "") + (d.error ? ", ошибка: " + d.error : "")));
   for (const x of d.log || []) {
-    if (x.call) box.append(el("div", { class: "ge-step" }, "→ " + x.call.replace("<start_function_call>", "") + (x.entity ? "  [" + x.entity + "]" : "") + "  ⇒ " + x.result + (x.ms != null ? `  (на ${(x.ms / 1000).toFixed(1)} с)` : "")));
+    if (x.call) box.append(el("div", { class: "ge-step" }, (x.added ? "+ Руслана: " : "→ ") + x.call.replace("<start_function_call>", "") + (x.entity ? "  [" + x.entity + "]" : "") + "  ⇒ " + x.result + (x.ms != null ? `  (на ${(x.ms / 1000).toFixed(1)} с)` : "")));
     else box.append(el("div", { class: "ge-step sub" }, `модель: ${x.prompt_tokens ?? "?"} ток. промпта за ${Math.round(x.prompt_ms ?? 0)} мс, ${x.gen_tokens ?? "?"} ток. ответа за ${Math.round(x.gen_ms ?? 0)} мс: ` + x.model));
   }
   return box;

@@ -1069,6 +1069,43 @@ class Executor:
 _NO_VALUE = object()
 
 
+# ---------------------------------------------------------------- «свет на кухне» = все лампы кухни
+_LIGHT_WORDS = {"свет", "света", "светом", "освещение", "освещения"}
+_LIGHT_FUNCS = {"set_device_parameter", "relative_change"}
+_LIGHT_PARAMS = {"on_off", "light_brightness", "light_colour", "light_colour_temp"}
+
+
+def _stems(text: str) -> set:
+    try:
+        from utils import morph
+        cut = morph.stem
+    except Exception:                       # модуль используется и без ядра (скрипт замера)
+        def cut(w):
+            return w[:5]
+    return {cut(w) for w in re.findall(r"[а-яёa-z0-9]+", text.lower().replace("ё", "е"))}
+
+
+def light_siblings(query: str, device: "Device", house: House, room: str = "") -> list:
+    """Модель в длинной фразе («включи свет на кухне и включи фонари») часто выбирает одну лампу кухни.
+    Если в части фразы со словом «свет» названа зона этой лампы (или зона не названа, а лампа — в комнате
+    помощника) и сама лампа не названа, — вернуть остальные лампы этой зоны."""
+    if device.category != "light" or not device.area:
+        return []
+    areas = {d.area for d in house.devices.values() if d.area}
+    for part in re.split(r"\s*,\s*|\s+и\s+|\s+а\s+", query.lower()):
+        words = set(re.findall(r"[а-яё]+", part.replace("ё", "е")))
+        if not words & _LIGHT_WORDS:
+            continue
+        st = _stems(part)
+        if _stems(device.name) - _stems(device.area) & st:
+            return []                        # лампа названа по имени («люстру на кухне») — только она
+        named = [a for a in areas if _stems(a) and _stems(a) <= st]
+        if (named and device.area in named) or (not named and room and device.area == room):
+            return [d for d in house.devices.values()
+                    if d.category == "light" and d.area == device.area and d is not device]
+    return []
+
+
 class Assistant:
     """Ход диалога: модель -> вызовы -> результаты -> ответ. История — по комнатам, 45 с, 2 хода."""
 
@@ -1098,7 +1135,7 @@ class Assistant:
             logger.info(f"GigaEdge: прогрев не удался ({e})")
 
     def ask(self, query: str, system: str, house: House, executor: Executor, key="local", use_history=True,
-            quick=True, persona="female/informal") -> Turn:
+            quick=True, persona="female/informal", room="", expand_lights=True) -> Turn:
         """quick — если модель только меняла устройства и всё удалось, ответ строится из фразы сразу,
         без второго раунда модели (он стоит секунды: модель перечитывает все вызовы и результаты)."""
         turn = Turn(query)
@@ -1124,6 +1161,24 @@ class Assistant:
                          "entity": getattr(house.devices.get(args.get("device_id", "")), "entity_id", None)}
                 batch.append(entry)
                 jobs.put(entry)
+                dev = house.devices.get(args.get("device_id", ""))
+                if expand_lights and dev is not None and name in _LIGHT_FUNCS \
+                        and args.get("parameter_name") in _LIGHT_PARAMS:
+                    taken = {e["args"].get("device_id") for e in batch}
+                    for sib in light_siblings(query, dev, house, room):
+                        if sib.alias in taken or args["parameter_name"] not in sib.features:
+                            continue
+                        a2 = dict(args, device_id=sib.alias)
+                        idx = sib.alias[len(sib.category) + 1:]
+                        raw2 = CALL + f"<f_{name}><d_{sib.category}>{idx}" + ARG_SEP + \
+                            ARG_SEP.join([f"<p_rw_{a2['parameter_name']}>"] + ([str(a2["value"]).lower() if
+                                         isinstance(a2["value"], bool) else str(a2["value"])] if "value" in a2 else []))
+                        e2 = {"call": raw2, "function": name, "args": a2, "result": None, "entity": sib.entity_id,
+                              "added": True}      # добавлено Русланой: «свет на кухне» — все лампы кухни
+                        turn.calls += 1
+                        batch.append(e2)
+                        jobs.put(e2)
+                        taken.add(sib.alias)
 
             def worker():
                 while True:

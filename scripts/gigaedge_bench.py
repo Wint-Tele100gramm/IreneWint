@@ -137,14 +137,15 @@ def main():
         print("\n" + ("ВЫПОЛНЯЮ в Home Assistant" if a.execute else "Без выполнения в Home Assistant (--execute — выполнять)"))
         totals = []
         for q in phrases:
-            turn = assistant.ask(q, system, house, ex, use_history=False, quick=not a.no_quick, persona=a.persona)
+            turn = assistant.ask(q, system, house, ex, use_history=False, quick=not a.no_quick, persona=a.persona,
+                                 room=a.room)
             d = turn.as_dict()
             report["results"].append(d)
             totals.append(d["total_ms"])
             print(f"\n«{q}» — {d['total_ms'] / 1000:.2f} с (модель {d['llm_ms'] / 1000:.2f} с)")
             for x in d["log"]:
                 if "call" in x:
-                    print(f"   вызов  {x['call'].replace(ge.CALL, '')}  [{x['entity']}]  -> {x['result']}"
+                    print(f"   {'+ Руслана' if x.get('added') else 'вызов '}  {x['call'].replace(ge.CALL, '')}  [{x['entity']}]  -> {x['result']}"
                           f"  (на {x.get('ms', 0) / 1000:.1f} с)")
                 else:
                     print(f"   модель промпт {x['prompt_tokens']} ток. / {x['prompt_ms'] or 0:.0f} мс, "

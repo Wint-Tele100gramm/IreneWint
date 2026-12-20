@@ -70,6 +70,7 @@ def start(core: VACore):
             "assist_only": True,         # только сущности, открытые для Assist (как в SDK)
             "rename": [],                # «entity_id=Имя»: как назвать устройство для модели
             "quick_reply": True,         # всё удалось — ответ из фразы, без второго раунда модели
+            "expand_lights": True,       # «свет на кухне» — все лампы кухни, даже если модель выбрала одну
             "refresh_minutes": 5,
             "timeout_sec": 25,
             "history_sec": 45,
@@ -324,7 +325,8 @@ def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=
     dry = o.get("dry_run", False) if dry_run is None else dry_run
     ex = ge.Executor(house, _HA(core), dry_run=dry)
     turn = _state["assistant"].ask(text, system, house, ex, key=key, use_history=use_history,
-                                   quick=bool(o.get("quick_reply", True)), persona=o.get("persona", ""))
+                                   quick=bool(o.get("quick_reply", True)), persona=o.get("persona", ""),
+                                   room=room, expand_lights=bool(o.get("expand_lights", True)))
     d = turn.as_dict()
     d.update(room=room, dry_run=dry, devices=len(house.devices))
     _remember(dict(d, time=time.strftime("%d.%m %H:%M:%S"), source=source))

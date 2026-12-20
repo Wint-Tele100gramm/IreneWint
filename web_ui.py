@@ -161,6 +161,8 @@ SETTINGS = [
         {"key": "with_area_only", "label": "Только устройства с зоной (комнатой)", "type": "bool", "live": True},
         {"key": "rename", "label": "Имена для модели (entity_id=Имя)", "type": "list", "live": True,
          "help": "Через запятую, например: climate.detskaia_kondei_v_detskoi=Кондиционер, light.rele_tualeta_l1=Свет [Туалет] — в скобках своя комната только для модели"},
+        {"key": "expand_lights", "label": "«Свет на кухне» — все лампы кухни", "type": "bool", "live": True,
+         "help": "В длинной фразе модель иногда выбирает одну лампу комнаты — Руслана добавит остальные"},
         {"key": "quick_reply", "label": "Быстрый ответ, если всё выполнено", "type": "bool", "live": True,
          "help": "«Выключила свет на кухне» сразу, без второго раунда модели (экономит 1–20 с)"},
         {"key": "server_url", "label": "Адрес своего llama-server", "type": "text",
