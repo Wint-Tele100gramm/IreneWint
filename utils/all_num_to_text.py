@@ -33,8 +33,8 @@ def number_to_words(token: str) -> str:
 
 
 def all_num_to_text(text: str) -> str:
-    # диапазоны: «120-130» -> «сто двадцать тире сто тридцать»
-    text = re.sub(r"(\d)\s*-\s*(\d)", r"\1 тире \2", text)
+    # диапазоны: «120-130» -> «сто двадцать – сто тридцать» (голос делает паузу, слово «тире» не читает)
+    text = re.sub(r"(\d)\s*-\s*(\d)", r"\1 – \2", text)
     # минус только перед числом, стоящим отдельно: «-30», но не «ID-30»
     text = re.sub(r"(?<![\w.,])-?\d+(?:[.,]\d+)?", lambda m: " " + number_to_words(m.group()) + " ", text)
     text = text.replace("%", " процентов").replace("°", " градусов")

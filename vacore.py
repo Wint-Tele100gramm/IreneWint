@@ -195,6 +195,13 @@ class VACore(JaaCore):
                 settings = json.dumps(self.plugin_options(owner), sort_keys=True, ensure_ascii=False)
             except Exception:
                 pass
+        # и настройки чтения текста: после их смены (или новой версии правил) фраза озвучивается заново
+        try:
+            from utils.speech_text import VERSION
+            settings += f"\nspeech_text {VERSION} " + json.dumps(self.plugin_options("plugin_normalizer_prepare") or {},
+                                                                 sort_keys=True, ensure_ascii=False)
+        except Exception:
+            pass
         digest = hashlib.md5((settings + "\n" + text_to_speech).encode("utf-8")).hexdigest()
         text_slice = "".join(c if c.isalnum() or c in " ,.!?-" else " " for c in text_to_speech[:40])
         return f"{self.tts_cache_dir}/{self.ttsEngineId}/{text_slice}.{digest}.wav"

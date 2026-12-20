@@ -90,6 +90,11 @@ SETTINGS = [
          "help": "1 — обычная, 1.15 — быстрее"},
         {"key": "threads", "label": "Ядер процессора на озвучку", "type": "number"},
     ]},
+    {"id": "speech_text", "group": "Голос", "title": "Чтение текста", "file": "plugin_normalizer_prepare", "fields": [
+        {"key": "masked_words", "label": "Слова со звёздочками («зае#ал», «б**дь»)", "type": "select", "live": True,
+         "choices": [["restore", "читать целиком"], ["beep", "«пип»"], ["skip", "пропускать"]],
+         "help": "В анекдотах и ответах нейросети. Тире и дефисы читаются паузой, кавычки — молча"},
+    ]},
     {"id": "voice", "group": "Голос", "title": "Голос Silero", "file": "plugin_tts_silero", "fields": [
         {"key": "speaker", "label": "Голос Silero", "type": "select", "live": True,
          "choices": [["xenia", "xenia — женский"], ["baya", "baya — женский"], ["kseniya", "kseniya — женский"],
