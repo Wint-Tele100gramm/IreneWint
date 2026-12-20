@@ -164,14 +164,36 @@ def _load_entities(core):
         "{% endif %}{% endfor %}{{ ns.r | tojson }}"
     )
     try:
+        rows, source = None, ""
         try:
-            raw = _api(core, "POST", "template", {"template": template}, timeout=15)
-            rows = json.loads(raw) if isinstance(raw, str) else raw
+            # реестр по websocket: зоны (свои или устройства), скрытые и служебные сущности.
+            # Работает с токеном любого пользователя; шаблоны (/api/template) — только у администратора
+            from utils.gigaedge import HaRest
+            o = _opts(core)
+            reg = HaRest(o["url"], o["token"]).registry()
+            rows = []
+            for st in _api(core, "GET", "states", timeout=15):
+                eid = st["entity_id"]
+                r = reg.get(eid)
+                if eid.split(".")[0] not in domains or (r and (r["disabled"] or r["hidden"] or r["category"])):
+                    continue
+                rows.append([eid, (st.get("attributes") or {}).get("friendly_name") or eid, r["area"] if r else ""])
+            source = "зоны из реестра"
         except Exception as e:
-            logger.warning(f"HA template API недоступен ({e}), берём список без зон")
-            rows = [[s["entity_id"], s.get("attributes", {}).get("friendly_name", s["entity_id"]), ""]
-                    for s in _api(core, "GET", "states", timeout=15)
-                    if s["entity_id"].split(".")[0] in domains]
+            logger.info(f"HA: реестр по websocket недоступен ({e}), пробую шаблон")
+        if rows is None:
+            try:
+                raw = _api(core, "POST", "template", {"template": template}, timeout=15)
+                rows = json.loads(raw) if isinstance(raw, str) else raw
+                source = "зоны из шаблона"
+            except Exception as e:
+                journal.warning(f"Home Assistant: не получить зоны ни из реестра, ни из шаблона ({e}) — "
+                                f"«свет на кухне» работать не будет; у пользователя токена должны быть права "
+                                f"администратора для /api/template")
+                rows = [[s["entity_id"], s.get("attributes", {}).get("friendly_name", s["entity_id"]), ""]
+                        for s in _api(core, "GET", "states", timeout=15)
+                        if s["entity_id"].split(".")[0] in domains]
+                source = "без зон"
         result = []
         for eid, name, area in rows:
             result.append({"id": eid, "name": name or eid, "area": area or "", "domain": eid.split(".")[0],
@@ -179,7 +201,11 @@ def _load_entities(core):
         with _lock:
             _entities = result
             _entities_time = time.time()
-        print(f"plugin_homeassistant: загружено устройств: {len(result)}")
+        print(f"plugin_homeassistant: загружено устройств: {len(result)} ({source})")
+        if source != _last_source[0]:
+            _last_source[0] = source
+            journal.info(f"Home Assistant: {len(result)} устройств, "
+                         f"{len({e['area'] for e in result if e['area']})} зон ({source})")
     except Exception as e:
         logger.error(f"plugin_homeassistant: не удалось получить устройства из HA: {e}")
 
@@ -192,6 +218,7 @@ def _ensure_entities(core):
 
 # ---------------- поиск устройства по фразе ----------------
 
+_last_source = [""]
 _last_miss = {}          # лучшее «почти найденное» устройство при неудаче — для журнала
 
 
@@ -203,7 +230,9 @@ def _find_entities(core, phrase: str, allowed_domains=None, alternatives=None):
     ничего не нашлось, ищем среди всех устройств (вытяжка в HA может быть и светом light.*)."""
     _last_miss.clear()
     found, name = _find_entities_in(core, phrase, allowed_domains, alternatives, use_hints=True)
-    if not found and not allowed_domains:
+    light_words = set(re.findall(r"[а-яё]+", phrase.lower())) & GENERIC_WORDS - {"датчик", "устройство"}
+    # «свет во дворе» не нашёлся среди ламп — шторы с похожим по буквам именем тоже не он
+    if not found and not allowed_domains and not light_words:
         miss = dict(_last_miss)
         found, name = _find_entities_in(core, phrase, None, alternatives, use_hints=False)
         if not found and miss.get("score", -1) > _last_miss.get("score", -1):
