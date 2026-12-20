@@ -96,6 +96,15 @@ details.fold > summary .sub { font-weight: 400; margin-left: 6px; }
 .bar > div.warn { background: var(--warn); } .bar > div.bad { background: var(--bad); }
 .chart { width: 100%; height: 70px; display: block; margin-top: 10px; }
 .chart-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 14px; }
+.chips button { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  border-radius: 16px; padding: 5px 12px; cursor: pointer; }
+.chips button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.mod { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+.mod:first-of-type { border-top: 0; }
+.mod .hint { grid-column: 2 / 4; margin: 0; }
+.mem-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; font-size: 14px; margin-top: 6px; }
+.mem-row .bar { grid-column: 1 / 3; margin-top: 2px; height: 6px; }
 .legend { display: flex; gap: 12px; color: var(--muted); font-size: 12px; margin-top: 4px; }
 .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
 .days { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -204,6 +213,8 @@ pre.ge{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:320px
 
   <section class="tab" id="tab-system">
     <div class="grid" id="mon"></div>
+    <h2>Память</h2>
+    <div class="card" id="memCard"><div class="sub">…</div></div>
     <h2>Перезапуск</h2>
     <div class="card">
       <div class="row" style="margin-top:0">
@@ -221,6 +232,7 @@ pre.ge{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:320px
       <p class="hint">Регулярный перезапуск освобождает память, которую Руслана со временем копит (кэш, фрагментация) —
         полезно на приставке с 1 ГБ.</p>
     </div>
+    <div id="geWrap">
     <h2>GigaEdge (тест)</h2>
     <div class="card" id="geCard">
       <div class="sub" id="geStatus">…</div>
@@ -238,8 +250,10 @@ pre.ge{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:320px
       <details class="fold"><summary>Последние запросы</summary><div id="geLast"></div></details>
       <details class="fold"><summary>Журнал llama-server</summary><pre class="ge" id="geLog"></pre></details>
       <p class="hint">Модель — GigaEdge-LLM (Сбер, MIT). Установка: <code>bash scripts/rk3528/get_gigaedge.sh</code>, затем
-        «Настройки» → «Локальная модель умного дома» → включить и перезапустить Руслану.</p>
+        «Настройки» → «Умный дом» → «GigaEdge» → включить и перезапустить Руслану.</p>
     </div>
+    </div>
+    <p class="hint" id="geOffHint" style="display:none">Модуль GigaEdge выключен («Настройки» → «Модули») — модель не загружается и память не занимает.</p>
   </section>
 
   <section class="tab" id="tab-log">
@@ -349,7 +363,7 @@ function openTab(name) {
   if (name === "scenes") loadScenes();
   if (name === "log" && $("#dumpsBox").open) loadDumps();
   clearInterval(openTab.mon);
-  if (name === "system") { loadMonitor(true); loadGiga(); openTab.mon = setInterval(() => loadMonitor(false), 5000); }
+  if (name === "system") { loadMonitor(true); loadGiga(); loadMemory(); openTab.mon = setInterval(() => loadMonitor(false), 5000); }
 }
 $("#dumpsBox").addEventListener("toggle", () => { if ($("#dumpsBox").open) loadDumps(); });
 $("#nav").addEventListener("click", e => { if (e.target.dataset.tab) openTab(e.target.dataset.tab); });
@@ -814,6 +828,8 @@ function geTurn(d) {
   return box;
 }
 function renderGiga(s) {
+  $("#geWrap").style.display = s.not_loaded ? "none" : ""; $("#geOffHint").style.display = s.not_loaded ? "" : "none";
+  if (s.not_loaded) return;
   const st = !s.enabled ? "выключено в настройках" : s.running ? `работает${s.rss_mb ? ", память " + s.rss_mb + " МБ" : ""}` : "не запущено";
   $("#geStatus").textContent = `Модель: ${st}. Режим: ${s.mode === "primary" ? "основной" : "запасной"}${s.dry_run ? ", без выполнения" : ""}. Устройств в описании: ${s.devices}${s.source ? " (" + s.source + ")" : ""}.` +
     (s.error ? " Ошибка: " + s.error : "") + (!s.files.server_bin || !s.files.model ? " Не установлено: запустите scripts/rk3528/get_gigaedge.sh" : "");
@@ -835,13 +851,43 @@ $("#geRun").addEventListener("click", async () => {
 $("#geText").addEventListener("keydown", e => { if (e.key === "Enter") $("#geRun").click(); });
 $("#geRefresh").addEventListener("click", async () => { const s = await act(call("gigaedge.refresh"), "Дом перечитан"); if (s) renderGiga(s); });
 
+// ---------------------------------------------------------------- память
+async function loadMemory() {
+  let d; try { d = await call("memory"); } catch (e) { $("#memCard").replaceChildren(el("div", { class: "sub" }, e.message)); return; }
+  const box = $("#memCard"); box.replaceChildren();
+  const max = Math.max(1, ...d.parts.map(p => p.mb));
+  box.append(el("div", { class: "row", style: "margin-top:0" }, el("span", { class: "big" }, `${d.rss} МБ`), el("span", { class: "sub" }, "занимает Руслана (процесс Python)")));
+  for (const p of d.parts.filter(p => p.mb > 0).sort((a, b) => b.mb - a.mb))
+    box.append(el("div", { class: "mem-row" }, el("span", {}, p.name), el("span", { class: "sub" }, `${p.mb} МБ`),
+      el("div", { class: "bar" }, el("div", { style: `width:${Math.max(2, p.mb / max * 100)}%` }))));
+  for (const p of d.separate || [])
+    box.append(el("div", { class: "mem-row" }, el("span", {}, p.name), el("span", { class: "sub" }, `+ ${p.mb} МБ`)));
+  if (d.trim) box.append(el("p", { class: "hint" }, `Раз в 10 минут Руслана возвращает системе освободившуюся память (malloc_trim): ${d.trim.count ? "всего " + d.trim.total_mb + " МБ, в последний раз " + d.trim.last_mb + " МБ" : "ещё не было"}.`));
+  box.append(el("p", { class: "hint" }, "Замер — при загрузке: сколько выросла память Русланы, пока загружался модуль. Ненужные модули выключаются в «Настройки» → «Модули»; самые тяжёлые — голос Silero (PyTorch) и GigaEdge."));
+}
+
 // ---------------------------------------------------------------- настройки
+const SETTINGS_GROUPS = ["Основное", "Голос", "Умный дом", "Музыка и радио", "Навыки", "Нейросеть", "Сервер и клиенты", "Модули"];
+let settingsData = null;
 async function loadSettings() {
-  const box = $("#settings");
-  const data = await act(call("settings.get"));
-  box.replaceChildren();
-  showRestart(data.restart_needed);
-  for (const sec of data.sections) {
+  settingsData = await act(call("settings.get"));
+  if (!settingsData) return;
+  showRestart(settingsData.restart_needed);
+  renderSettings();
+}
+function renderSettings() {
+  const box = $("#settings"); box.replaceChildren();
+  const have = new Set(settingsData.sections.map(s => s.group)); have.add("Модули");
+  const groups = SETTINGS_GROUPS.filter(g => have.has(g)).concat([...have].filter(g => !SETTINGS_GROUPS.includes(g)));
+  let cur = store.get("ruslana_sgroup"); if (!groups.includes(cur)) cur = groups[0];
+  const chips = el("div", { class: "chips" }, ...groups.map(g => el("button", { class: g === cur ? "active" : "",
+    onclick: () => { store.set("ruslana_sgroup", g); renderSettings(); } }, g)));
+  box.append(chips);
+  if (cur === "Модули") { renderModules(box); return; }
+  for (const sec of settingsData.sections.filter(s => s.group === cur)) box.append(...settingsSection(sec));
+  renderRoomSelects();
+}
+function settingsSection(sec) {
     const form = el("div", { class: "form" });
     const inputs = {};
     for (const f of sec.fields) {
@@ -863,15 +909,18 @@ async function loadSettings() {
       const values = {};
       for (const [k, [f, i]] of Object.entries(inputs)) values[k] = f.type === "bool" ? i.checked : i.value;
       const r = await act(call("settings.set", { section: sec.id, values }));
+      if (!r) return;
       toast(r.changed.length ? "Сохранено" + (r.restart_needed ? " — нужен перезапуск" : "") : "Ничего не изменилось");
       showRestart(r.restart_needed);
       if (r.changed.length) loadSettings();
     });
     const actions = el("div", { class: "row" }, el("span", { class: "grow" }));
-    if (sec.id === "voice") {
+    let extra = null;
+    if (sec.id === "voice" || sec.id === "piper") {
       const room = el("select"); room.dataset.rooms = "1";
-      actions.prepend(room, el("button", { class: "btn", onclick: () => act(call("voice.test", { speaker: inputs.speaker[1].value, room: room.value }), "Слушайте") }, "Послушать"));
+      actions.prepend(room, el("button", { class: "btn", onclick: () => act(call("voice.test", sec.id === "voice" ? { speaker: inputs.speaker[1].value, room: room.value } : { room: room.value }), "Слушайте") }, "Послушать"));
     }
+    if (sec.id === "assist") extra = assistTester(inputs);
     if (sec.id === "music") {
       const mode = el("select", { id: "yandexMode", title: "Какие права выдать Руслане" },
         el("option", { value: "music" }, "Права: только Музыка"),
@@ -885,9 +934,59 @@ async function loadSettings() {
           "Руслана входит от имени приложения «Яндекс.Музыка» и запросит только выбранные права. Отозвать доступ: id.yandex.ru → Безопасность.")));
     }
     actions.append(save);
-    box.append(el("h2", {}, sec.title), el("div", { class: "card" }, form, actions));
+    return [el("h2", {}, sec.title), el("div", { class: "card" }, form, actions, extra)];
+}
+function assistTester(inputs) {
+  const text = el("input", { type: "text", placeholder: "Фраза: включи свет на кухне", style: "flex:1;min-width:200px" });
+  const room = el("input", { type: "text", placeholder: "Комната (зона HA)", style: "width:160px" });
+  const out = el("div");
+  const run = async () => {
+    if (!text.value.trim()) return toast("Введите фразу");
+    const d = await act(call("assist.test", { text: text.value, room: room.value }));
+    if (d) out.prepend(el("div", { class: "card", style: "margin:8px 0" },
+      el("b", {}, "«" + d.tried.join(" → ") + "» → «" + (d.speech || "—") + "»"),
+      el("div", { class: "sub" }, `${(d.ms / 1000).toFixed(1)} с · ${d.type}${d.code ? " · " + d.code : ""}${d.ok ? "" : " — фраза пошла бы дальше по цепочке"} · агент ${d.agent}`)));
+  };
+  text.addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+  const agents = async () => {
+    const d = await act(call("assist.agents")); if (!d) return;
+    out.prepend(el("div", { class: "card", style: "margin:8px 0" }, el("b", {}, "Агенты Home Assistant"),
+      ...d.agents.map(a => el("div", { class: "row", style: "margin-top:4px" }, el("code", {}, a.id), el("span", {}, a.name),
+        a.ok ? null : el("span", { class: "badge off" }, "без русского"),
+        el("button", { class: "btn", onclick: () => { inputs.agent_id[1].value = a.id === "conversation.home_assistant" ? "" : a.id; toast("Нажмите «Сохранить»"); } }, "Выбрать")))));
+  };
+  return el("div", {}, el("h3", { style: "margin-top:16px;font-size:15px" }, "Проверка"),
+    el("div", { class: "row" }, text, room),
+    el("div", { class: "row" }, el("button", { class: "btn primary", onclick: run }, "Спросить Assist"),
+      el("button", { class: "btn", onclick: agents }, "Агенты"),
+      el("span", { class: "sub" }, "Команда выполнится в Home Assistant по-настоящему")), out);
+}
+async function renderModules(box) {
+  const d = await act(call("modules.get")); if (!d) return;
+  const groups = {};
+  for (const m of d.modules) (groups[m.group] ||= []).push(m);
+  const checks = {};
+  for (const [g, mods] of Object.entries(groups)) {
+    const card = el("div", { class: "card" });
+    for (const m of mods) {
+      const cb = el("input", { type: "checkbox", checked: !m.disabled, disabled: !!m.required });
+      checks[m.id] = cb;
+      const state = m.disabled ? (m.loaded ? el("span", { class: "badge warn" }, "выключится после перезапуска") : el("span", { class: "badge off" }, "выключен"))
+        : (!m.loaded ? el("span", { class: "badge warn" }, "включится после перезапуска") : m.memory_mb > 0 ? el("span", { class: "sub" }, `${m.memory_mb} МБ`) : null);
+      card.append(el("label", { class: "mod" }, cb, el("span", {}, m.title, m.required ? el("span", { class: "sub" }, " — нужен всегда") : null), state || el("span"),
+        m.help ? el("p", { class: "hint" }, m.help) : null));
+    }
+    box.append(el("h2", {}, g), card);
   }
-  renderRoomSelects();
+  const save = el("button", { class: "btn primary" }, "Сохранить");
+  save.addEventListener("click", async () => {
+    const disabled = Object.entries(checks).filter(([, c]) => !c.checked).map(([id]) => id);
+    const r = await act(call("modules.set", { disabled }));
+    if (r) { toast(r.changed ? "Сохранено — нужен перезапуск" : "Ничего не изменилось"); showRestart(r.restart_needed); renderSettings(); }
+  });
+  box.append(el("div", { class: "row" }, el("span", { class: "hint grow" },
+    "Выключенный модуль не загружается вовсе: его команд нет, память он не занимает. Применяется после перезапуска. " +
+    "Для слабой приставки: выключите GigaEdge, а вместо Silero — Piper (Голос)."), save));
 }
 async function yandexLogin() { renderYandex(await act(call("yandex.login", { mode: $("#yandexMode").value }))); }
 function renderYandex(d) {

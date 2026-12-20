@@ -316,6 +316,12 @@ if [ $LITE = 1 ]; then
   # 1 ГБ: голос Silero (~450 МБ) + распознавание + mpv — около 700 МБ. Ниже MemoryHigh ядро постоянно выдавливает
   # Руслану в подкачку и притормаживает её на каждом выделении памяти (заметно как паузы в ответах).
   sed -i 's/^MemoryHigh=.*/MemoryHigh=780M/; s/^MemoryMax=.*/MemoryMax=870M/' ~/.config/systemd/user/ruslana.service
+elif [ "$MEM_MB" -ge 3000 ]; then
+  # 4 ГБ: Руслана с Silero и музыкой — 850–1000 МБ; с прежним MemoryHigh=900M ядро уже начинало её притормаживать.
+  # llama-server GigaEdge — отдельный процесс в той же группе сервиса (ещё ~150 МБ).
+  sed -i 's/^MemoryHigh=.*/MemoryHigh=1600M/; s/^MemoryMax=.*/MemoryMax=2200M/' ~/.config/systemd/user/ruslana.service
+elif [ "$MEM_MB" -ge 1800 ]; then
+  sed -i 's/^MemoryHigh=.*/MemoryHigh=1100M/; s/^MemoryMax=.*/MemoryMax=1400M/' ~/.config/systemd/user/ruslana.service
 fi
 chmod +x "$SCRIPTS"/*.sh
 systemctl --user daemon-reload

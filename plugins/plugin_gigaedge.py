@@ -16,7 +16,6 @@ import ctypes
 import json
 import logging
 import os
-import re
 import signal
 import subprocess
 import threading
@@ -26,6 +25,7 @@ from collections import deque
 
 from vacore import VACore, DialogTimeout
 from utils import gigaedge as ge
+from utils import smart_home_chain as chain
 
 modname = os.path.basename(__file__)[:-3]
 logger = logging.getLogger(__name__)
@@ -33,13 +33,6 @@ journal = logging.getLogger("rooms")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GE_DIR = os.path.join(ROOT, "models", "gigaedge")
 START_MARK = "=== запуск llama-server"
-
-# слова, по которым незнакомая фраза похожа на команду дому (режим fallback)
-HOME_WORDS = re.compile(
-    r"\b(включ|выключ|отключ|зажг|погас|откр|закр|опуст|подним|сделай|постав|убав|прибав|уменьш|увелич|"
-    r"ярче|темнее|тепл|холодн|потепл|похолод|прохлад|громче|тише|свет|ламп|люстр|торшер|бра|подсветк|лент|"
-    r"штор|жалюзи|занавес|ворот|кондиционер|обогрев|батаре|отоплен|термостат|вентилятор|увлажнител|пылесос|"
-    r"розетк|телевизор|чайник|бойлер|температур|влажност|яркост|сценари|кран|клапан|датчик)\w*", re.I)
 
 _state = {"proc": None, "log": deque(maxlen=60), "house": ge.House(), "house_error": "", "lock": threading.Lock(),
           "assistant": None, "client": None, "server_error": "", "warm_key": None, "warmed": set(), "warm_lock": threading.Lock(), "last": deque(maxlen=30), "started": 0.0}
@@ -83,13 +76,8 @@ def start(core: VACore):
 
 def start_with_options(core: VACore, manifest: dict):
     o = manifest["options"]
-    core.smart_home_llm = handle            # крючок для plugin_homeassistant
     _load_last()
-    prev = getattr(core, "unknown_command_handler", None)     # plugin_gemini: плагины грузятся по алфавиту
-
-    def unknown(core_, text):
-        return _unknown(core_, text, prev)
-    core.unknown_command_handler = unknown
+    chain.register(core, "GigaEdge", 20, _chain_handler)     # после Assist из Home Assistant
     if not o.get("enabled"):
         return
     threading.Thread(target=_boot, args=(core, dict(o)), name="gigaedge-boot", daemon=True).start()
@@ -388,15 +376,11 @@ def _ask_followup(core, question, key):
     core.dialog_start(dialog())
 
 
-def _unknown(core, text, prev):
-    o = core.plugin_options(modname)
-    if o.get("enabled") and _state["assistant"] is not None and len(text) > 3 and HOME_WORDS.search(text):
-        def to_prev():
-            if prev is None or not prev(core, text):
-                core.say(core.plugin_options("core")["replyNoCommandFound"])
-        if handle(core, text, fallback=to_prev, source="unknown"):
-            return True
-    return prev(core, text) if prev is not None else False
+def _chain_handler(core, text, fallback, source):
+    """Звено цепочки (utils/smart_home_chain): незнакомая фраза — только если похожа на команду дому."""
+    if source == "unknown" and not chain.looks_like_home(text):
+        return False
+    return handle(core, text, fallback=fallback, source=source)
 
 
 def llm_cmd(core: VACore, phrase: str):

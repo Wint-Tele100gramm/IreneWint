@@ -368,27 +368,23 @@ def _journal_miss(phrase):
 
 
 def _llm(core, source, fallback):
-    """Локальная модель GigaEdge (plugin_gigaedge, тест). source: "primary" — команда сначала в модель,
-    "miss" — правила не нашли устройство. fallback() — что сделать, если модель не справилась.
-    True — фразу взяла модель (ответит сама, в фоне)."""
-    hook = getattr(core, "smart_home_llm", None)
-    if hook is None or getattr(core, "_llm_bypass", False):
+    """Отдать фразу цепочке «Assist из Home Assistant -> GigaEdge» (utils/smart_home_chain).
+    source: "primary" — команда сначала туда (если звено в основном режиме), "miss" — правила не нашли
+    устройство. fallback() — что сделать, если никто не справился. True — фразу взяли (ответят сами, в фоне)."""
+    if getattr(core, "_llm_bypass", False) or not getattr(core, "smart_home_handlers", None):
         return False
     text = (getattr(core, "input_cmd_full", "") or "").strip()
     if not text:
         return False
     if source == "primary":
-        def fallback():                     # noqa: F811 — правила заново, мимо модели
+        def fallback():                     # noqa: F811 — правила заново, мимо цепочки
             core._llm_bypass = True
             try:
                 core.execute_next(text, None)
             finally:
                 core._llm_bypass = False
-    try:
-        return bool(hook(core, text, fallback, source))
-    except Exception as e:
-        logger.warning(f"GigaEdge: {e}")
-        return False
+    from utils import smart_home_chain
+    return smart_home_chain.run(core, text, source, fallback)
 
 
 def do_action(core: VACore, phrase: str, action: str):

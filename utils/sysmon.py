@@ -11,6 +11,18 @@ import time
 
 PERIOD = 5                 # секунд между замерами
 HISTORY = 720              # замеров в истории (час)
+TRIM_EVERY = 600           # секунд между malloc_trim
+
+
+def _libc_trim():
+    """malloc_trim(0) из glibc: вернуть системе свободные страницы куч Python и библиотек (озвучка, музыка,
+    распознавание выделяют и отпускают десятки МБ — без этого RSS со временем только растёт)."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        return libc.malloc_trim
+    except (OSError, AttributeError):
+        return None
 
 
 def _read(path, default=None):
@@ -96,6 +108,9 @@ class SysMon:
         self.cores = os.cpu_count() or 1
         self.hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
         self.lock = threading.Lock()
+        self._trim = _libc_trim()
+        self._trim_t = time.time()
+        self.trim_stats = {"count": 0, "last_mb": -1, "total_mb": 0} if self._trim else None
         try:
             self.sample()              # память и zram видны сразу; процессор — со следующего замера
             self.history.clear()
@@ -110,6 +125,29 @@ class SysMon:
                 self.sample()
             except Exception:
                 pass
+            if self._trim and time.time() - self._trim_t >= TRIM_EVERY:
+                self._trim_t = time.time()
+                self.trim()
+
+    def trim(self):
+        before = self._rss()
+        try:
+            self._trim(0)
+        except Exception:
+            return
+        after = self._rss()
+        st = self.trim_stats
+        st["count"] += 1
+        if before is not None and after is not None:
+            st["last_mb"] = max(0, before - after)
+            st["total_mb"] += st["last_mb"]
+
+    @staticmethod
+    def _rss():
+        for line in (_read("/proc/self/status", "") or "").splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) // 1024
+        return None
 
     def sample(self):
         t = time.time()

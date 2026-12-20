@@ -57,6 +57,7 @@ def start(core: VACore):
             "log_file_level": "INFO",
             "log_file_name": "log.txt",
             "normalization_engine": "prepare",
+            "disabled_plugins": [],      # модули, которые не загружать вовсе (веб-интерфейс: «Настройки» → «Модули»)
         },
     }
 

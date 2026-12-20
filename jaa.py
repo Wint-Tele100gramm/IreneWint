@@ -57,6 +57,16 @@ except Exception:
 
 version = "2.3.0"
 
+def _rss_mb():
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        return None
+
+
 class JaaCore:
     def __init__(self,root_file = __file__):
         self.jaaPluginPrefix = "plugin_"
@@ -69,10 +79,13 @@ class JaaCore:
     # ------------- plugins -----------------
     def init_plugins(self, list_first_plugins = []):
         self.plugin_manifests = {}
+        self.plugin_memory = {}        # модуль -> сколько МБ добавил при загрузке (по RSS процесса)
+        self.plugins_disabled = []     # выключенные в настройках (options/core.json: disabled_plugins)
 
         # 1. run first plugins first!
         for modname in list_first_plugins:
             self.init_plugin(modname)
+        disabled = set((self.plugin_options("core") or {}).get("disabled_plugins") or [])
 
         # 2. run all plugins from plugins folder
         from os import listdir
@@ -84,11 +97,24 @@ class JaaCore:
             # print fil[:-3]
             if fil.startswith(self.jaaPluginPrefix) and fil.endswith(".py"):
                 modfile = fil[:-3]
+                if modfile in disabled:
+                    self.plugins_disabled.append(modfile)   # не импортируем вовсе: ни кода, ни памяти
+                    cprint("JAA PLUGIN: {0} выключен в настройках".format(modfile))
+                    continue
                 self.init_plugin(modfile)
 
 
 
-    def init_plugin(self,modname):
+    def init_plugin(self, modname):
+        rss = _rss_mb()
+        try:
+            return self._init_plugin(modname)
+        finally:
+            after = _rss_mb()
+            if rss is not None and after is not None:
+                self.plugin_memory[modname] = max(0, after - rss)
+
+    def _init_plugin(self,modname):
         # import
         try:
             mod = self.import_plugin("plugins."+modname)

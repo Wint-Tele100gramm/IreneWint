@@ -107,3 +107,43 @@ def stem(word: str) -> str:
 
 def lemmas(text: str):
     return [lemma(w) for w in text.split()]
+
+
+
+_NA = {"кухня", "балкон", "лоджия", "веранда", "терраса", "чердак", "улица", "этаж", "мансарда", "крыльцо",
+       "дача", "склад", "участок", "мойка", "площадка"}
+
+
+def _loct(word: str) -> str:
+    """Предложный падеж названия комнаты по правилам: кухня -> кухне, детская -> детской, двор -> дворе."""
+    w = word.lower()
+    if w.endswith(("ая", "яя")):                              # прилагательное ж. р.: детская, прихожая
+        return w[:-2] + ("ей" if w[-3:-2] in "жшщчц" or w.endswith("яя") else "ой")
+    if w.endswith(("ый", "ой")):
+        return w[:-2] + "ом"
+    if w.endswith("ий"):
+        return w[:-2] + ("ем" if w[-3:-2] in "жшщчц" else "ом")
+    if w.endswith("ия"):                                      # лоджия -> лоджии
+        return w[:-1] + "и"
+    if w.endswith(("а", "я")):                                # кухня -> кухне, дача -> даче
+        return w[:-1] + "е"
+    if w.endswith("ь"):                                       # кладовь -> кладови (ж. р., редкость)
+        return w[:-1] + "и"
+    if w.endswith("й"):                                       # сарай -> сарае
+        return w[:-1] + "е"
+    if w.endswith(("о", "е")):                                # крыльцо -> крыльце
+        return w[:-1] + "е"
+    if w[-1:].isalpha() and w[-1] not in "аеёиоуыэюя":       # двор -> дворе
+        return w + "е"
+    return w
+
+
+def where(area: str) -> str:
+    """«Кухня» -> «на кухне», «Детская» -> «в детской», «Ванная комната» -> «в ванной комнате»."""
+    words = area.strip().split()
+    if not words:
+        return ""
+    first = words[0].lower()
+    prep = "на" if any(w.lower() in _NA for w in words) else (
+        "во" if first == "двор" or (first[:1] in "вф" and first[1:2] not in "аеёиоуыэюя") else "в")
+    return f"{prep} {' '.join(_loct(w) for w in words)}"

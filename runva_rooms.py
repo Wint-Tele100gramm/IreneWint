@@ -50,9 +50,11 @@ import wave
 
 import numpy as np
 
-from jaa import load_options
+from jaa import load_options, _rss_mb
 from vacore import VACore
 from utils import cpu_boost
+
+RSS_AT_IMPORT = _rss_mb()      # Python и библиотеки — до моделей и модулей (вкладка «Система» → «Память»)
 
 logger = logging.getLogger("rooms")
 
@@ -393,11 +395,13 @@ class RoomServer:
         self._in_broadcast = False
 
         from utils.asr_backends import create_backend
+        rss = _rss_mb()
         self.asr = create_backend(options)
+        self.asr_memory = max(0, (_rss_mb() or 0) - (rss or 0)) if rss is not None else None
         logger.warning(f"Распознавание речи: {self.asr.name}")
 
         self.boost = cpu_boost.get(options)
-        logger.warning("Загружаю плагины и модель голоса Silero (на слабой приставке — до полуминуты)")
+        logger.warning("Загружаю плагины и модель голоса (на слабой приставке — до полуминуты)")
         self.core = VACore()
         with self.boost:                          # загрузка модели — тоже быстрее на максимальной частоте
             self.core.init_with_plugins()

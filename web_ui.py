@@ -35,15 +35,62 @@ INGRESS_IP = "172.30.32.2"          # адрес Supervisor, через кото
 # file: "rooms" — options/rooms.json (сервер комнат), иначе имя плагина (options/<plugin>.json).
 # live: изменение действует сразу; иначе — после перезапуска Русланы (страница предложит перезапустить).
 
+# Модули (плагины): что можно выключить, чтобы не грузить вовсе (options/core.json: disabled_plugins)
+MODULES = {
+    "plugin_rooms": {"title": "Комнаты и клиенты", "group": "Основа", "required": True},
+    "plugin_fuzzy": {"title": "Нечёткое сравнение команд", "group": "Основа", "required": True},
+    "plugin_normalizer_prepare": {"title": "Подготовка текста к озвучке", "group": "Основа", "required": True},
+    "plugin_playwav_aplay": {"hidden": True, "required": True},
+    "plugin_playwav_sounddevice": {"hidden": True, "required": True},
+    "plugin_tts_console": {"hidden": True, "required": True},
+    "plugin_tts_silero": {"title": "Голос Silero", "group": "Голос",
+                          "help": "Лучший голос; PyTorch (~300–400 МБ) грузится, только если Silero выбран движком озвучки"},
+    "plugin_tts_piper": {"title": "Голос Piper", "group": "Голос",
+                         "help": "Лёгкий голос без PyTorch (~100 МБ), звучит проще. Установка: bash scripts/rk3528/get_tts_piper.sh"},
+    "plugin_homeassistant": {"title": "Home Assistant", "group": "Умный дом"},
+    "plugin_ha_assist": {"title": "Assist из Home Assistant", "group": "Умный дом"},
+    "plugin_gigaedge": {"title": "GigaEdge (локальная модель умного дома)", "group": "Умный дом",
+                        "help": "Выключите на слабой приставке: модуль не загрузится вовсе"},
+    "plugin_scenes": {"title": "Псевдонимы и сценарии", "group": "Умный дом"},
+    "plugin_yandex_music": {"title": "Яндекс Музыка", "group": "Музыка и радио"},
+    "plugin_radio": {"title": "Интернет-радио", "group": "Музыка и радио"},
+    "plugin_audio_sources": {"title": "Звук с телефона (Bluetooth, DLNA)", "group": "Музыка и радио"},
+    "plugin_gemini": {"title": "Нейросеть Gemini", "group": "Навыки"},
+    "plugin_weather": {"title": "Погода", "group": "Навыки"},
+    "plugin_datetime": {"title": "Дата и время", "group": "Навыки"},
+    "plugin_timer": {"title": "Таймер", "group": "Навыки"},
+    "plugin_jokes": {"title": "Анекдоты", "group": "Навыки"},
+    "plugin_voiceover": {"title": "«Скажи …» — озвучить текст", "group": "Навыки"},
+    "plugin_gamemoreless": {"title": "Игра «Больше-меньше»", "group": "Навыки"},
+    "plugin_greetings": {"title": "Приветствия", "group": "Навыки"},
+    "plugin_random": {"title": "Случайные числа, монетка", "group": "Навыки"},
+}
+
 SETTINGS = [
-    {"id": "assistant", "title": "Ассистент", "file": "core", "fields": [
+    {"id": "assistant", "group": "Основное", "title": "Ассистент", "file": "core", "fields": [
         {"key": "voiceAssNames", "label": "Имена помощника", "type": "text",
          "help": "Через |, все формы: руслана|русланы|руслану"},
         {"key": "replyNoCommandFound", "label": "Ответ, если команда не понята", "type": "text", "live": True},
         {"key": "replyNoCommandFoundInContext", "label": "Ответ, если не понят ответ на вопрос", "type": "text",
          "live": True},
     ]},
-    {"id": "voice", "title": "Голос", "file": "plugin_tts_silero", "fields": [
+    {"id": "tts", "group": "Голос", "title": "Движок озвучки", "file": "core", "fields": [
+        {"key": "ttsEngineId", "label": "Чем говорить", "type": "select",
+         "choices": [["silero", "Silero — лучший голос, PyTorch, ~300–400 МБ памяти"],
+                     ["piper", "Piper — лёгкий, без PyTorch, ~100 МБ (bash scripts/rk3528/get_tts_piper.sh)"]],
+         "help": "Неиспользуемый движок выключите в «Модулях» — тогда он не займёт память. Применяется после перезапуска; "
+                 "если голос не установлен, Руслана будет отвечать только текстом. «Послушать» — текущим движком"},
+    ]},
+    {"id": "piper", "group": "Голос", "title": "Голос Piper", "file": "plugin_tts_piper", "fields": [
+        {"key": "voice", "label": "Голос", "type": "select",
+         "choices": [["ru_RU-irina-medium", "irina — женский"], ["ru_RU-denis-medium", "denis — мужской"],
+                     ["ru_RU-dmitri-medium", "dmitri — мужской"], ["ru_RU-ruslan-medium", "ruslan — мужской"]],
+         "help": "Каждый голос скачивается отдельно: bash scripts/rk3528/get_tts_piper.sh ru_RU-denis-medium"},
+        {"key": "speed", "label": "Скорость речи", "type": "number", "step": 0.05, "live": True,
+         "help": "1 — обычная, 1.15 — быстрее"},
+        {"key": "threads", "label": "Ядер процессора на озвучку", "type": "number"},
+    ]},
+    {"id": "voice", "group": "Голос", "title": "Голос Silero", "file": "plugin_tts_silero", "fields": [
         {"key": "speaker", "label": "Голос Silero", "type": "select", "live": True,
          "choices": [["xenia", "xenia — женский"], ["baya", "baya — женский"], ["kseniya", "kseniya — женский"],
                      ["aidar", "aidar — мужской"], ["eugene", "eugene — мужской"]],
@@ -52,7 +99,7 @@ SETTINGS = [
         {"key": "threads", "label": "Ядер процессора на озвучку", "type": "number",
          "help": "Больше — быстрее ответ, но меньше остаётся распознаванию речи и Home Assistant"},
     ]},
-    {"id": "ha", "title": "Home Assistant", "file": "plugin_homeassistant", "fields": [
+    {"id": "ha", "group": "Умный дом", "title": "Home Assistant", "file": "plugin_homeassistant", "fields": [
         {"key": "url", "label": "Адрес", "type": "text", "live": True, "help": "Например http://192.168.2.10:8123"},
         {"key": "token", "label": "Токен", "type": "secret", "live": True,
          "help": "HA → Профиль → Безопасность → Долгосрочные токены доступа"},
@@ -61,7 +108,24 @@ SETTINGS = [
          "live": True, "help": "Больше — меньше ложных срабатываний, но чаще «не нашла устройство»"},
         {"key": "refresh_minutes", "label": "Обновлять список устройств, мин", "type": "number", "live": True},
     ]},
-    {"id": "music", "title": "Яндекс Музыка", "file": "plugin_yandex_music", "fields": [
+    {"id": "assist", "group": "Умный дом", "title": "Assist из Home Assistant", "file": "plugin_ha_assist",
+     "fields": [
+        {"key": "enabled", "label": "Отдавать непонятое Assist", "type": "bool", "live": True,
+         "help": "Фразы, которые не поняли правила Русланы, разбирает Home Assistant: его фразы, зоны, этажи, "
+                 "алиасы, свои предложения. Памяти не занимает. Порядок: правила → Assist → GigaEdge → Gemini"},
+        {"key": "mode", "label": "Режим", "type": "select", "live": True,
+         "choices": [["fallback", "Запасной: только то, что не поняли правила"],
+                     ["primary", "Основной: команды дому сначала в Assist, правила — если Assist не понял"]]},
+        {"key": "agent_id", "label": "Агент разговора", "type": "text", "live": True,
+         "help": "Пусто — по умолчанию (встроенный Assist). Список — кнопка «Агенты» ниже"},
+        {"key": "all_unknown", "label": "Отдавать любые незнакомые фразы, не только про дом", "type": "bool",
+         "live": True, "help": "Для агента с нейросетью в HA. Тогда Gemini получит только то, что не понял Assist"},
+        {"key": "add_room", "label": "«Включи свет» — в комнате клиента", "type": "bool", "live": True,
+         "help": "Если Assist не понял фразу без комнаты, Руслана переспросит его с «на кухне» / «в детской» "
+                 "(клиент назван как зона HA)"},
+        {"key": "timeout_sec", "label": "Ждать ответа, с", "type": "number", "live": True},
+    ]},
+    {"id": "music", "group": "Музыка и радио", "title": "Яндекс Музыка", "file": "plugin_yandex_music", "fields": [
         {"key": "token", "label": "Токен", "type": "secret",
          "help": "Проще получить кнопкой «Войти в Яндекс» ниже"},
         {"key": "volume", "label": "Громкость музыки", "type": "number"},
@@ -71,7 +135,7 @@ SETTINGS = [
         {"key": "multiroom", "label": "Мультирум (Snapcast)", "type": "bool",
          "help": "Три независимые линии музыки по комнатам (Яндекс Музыка и радио). Нужен snapserver (ставит install.sh)"},
     ]},
-    {"id": "radio", "title": "Интернет-радио", "file": "plugin_radio", "fields": [
+    {"id": "radio", "group": "Музыка и радио", "title": "Интернет-радио", "file": "plugin_radio", "fields": [
         {"key": "enabled", "label": "Интернет-радио", "type": "bool",
          "help": "Выключено — у модуля нет команд и он не занимает ресурсы; «включи радио» включает «Мою волну». "
                  "Играет через плеер Яндекс Музыки (токен для радио не нужен). Применяется после перезапуска"},
@@ -87,18 +151,18 @@ SETTINGS = [
         {"key": "radio_browser", "label": "Искать другие станции по названию", "type": "bool", "live": True,
          "help": "Каталог radio-browser.info: «включи радио джаз», «включи радио максимум»"},
     ]},
-    {"id": "time", "title": "Время", "file": "plugin_datetime", "fields": [
+    {"id": "time", "group": "Навыки", "title": "Время", "file": "plugin_datetime", "fields": [
         {"key": "style", "label": "Как называть время", "type": "select", "live": True,
          "choices": [["natural", "без четверти восемь вечера"], ["digital", "девятнадцать сорок пять"]]},
         {"key": "sayDayPart", "label": "Добавлять «утра», «вечера»", "type": "bool", "live": True},
         {"key": "sayNoon", "label": "Говорить «полдень», «полночь»", "type": "bool", "live": True},
         {"key": "prefix", "label": "Начало ответа", "type": "text", "live": True},
     ]},
-    {"id": "timer", "title": "Таймер", "file": "plugin_timer", "fields": [
+    {"id": "timer", "group": "Навыки", "title": "Таймер", "file": "plugin_timer", "fields": [
         {"key": "defaultMinutes", "label": "«Просто таймер» — на сколько минут", "type": "number", "live": True},
         {"key": "wavRepeatTimes", "label": "Сколько раз звучит сигнал", "type": "number", "live": True},
     ]},
-    {"id": "weather", "title": "Погода", "file": "plugin_weather", "fields": [
+    {"id": "weather", "group": "Навыки", "title": "Погода", "file": "plugin_weather", "fields": [
         {"key": "city", "label": "Город", "type": "text", "live": True,
          "help": "Например «Казань» — координаты найдутся сами при первом вопросе о погоде. "
                  "Пусто — берутся широта и долгота ниже"},
@@ -110,12 +174,12 @@ SETTINGS = [
         {"key": "say_humidity", "label": "Говорить влажность", "type": "bool", "live": True},
         {"key": "cache_minutes", "label": "Обновлять прогноз не чаще, мин", "type": "number", "live": True},
     ]},
-    {"id": "jokes", "title": "Анекдоты", "file": "plugin_jokes", "fields": [
+    {"id": "jokes", "group": "Навыки", "title": "Анекдоты", "file": "plugin_jokes", "fields": [
         {"key": "adult_enabled", "label": "Пошлые анекдоты (по прямой просьбе)", "type": "bool", "live": True},
         {"key": "adult_blocked_rooms", "label": "Комнаты без пошлых анекдотов", "type": "list", "live": True,
          "help": "Через запятую, например: Детская, Гостевая"},
     ]},
-    {"id": "gemini", "title": "Нейросеть (Gemini)", "file": "plugin_gemini", "fields": [
+    {"id": "gemini", "group": "Нейросеть", "title": "Нейросеть (Gemini)", "file": "plugin_gemini", "fields": [
         {"key": "enabled", "label": "Отвечать нейросетью на незнакомые фразы", "type": "bool", "live": True,
          "help": "«Руслана, расскажи сказку», «Руслана, почему небо голубое». Выключено — только «спроси нейросеть …»"},
         {"key": "api_key", "label": "Ключ Gemini API", "type": "secret", "live": True,
@@ -142,7 +206,7 @@ SETTINGS = [
         {"key": "history_minutes", "label": "Помнить разговор, мин", "type": "number", "live": True},
         {"key": "temperature", "label": "Фантазия (0–2)", "type": "number", "step": 0.1, "live": True},
     ]},
-    {"id": "gigaedge", "title": "Локальная модель умного дома GigaEdge (тест)", "file": "plugin_gigaedge", "fields": [
+    {"id": "gigaedge", "group": "Умный дом", "title": "GigaEdge — локальная модель умного дома (тест)", "file": "plugin_gigaedge", "fields": [
         {"key": "enabled", "label": "Включить GigaEdge-LLM", "type": "bool",
          "help": "Сначала установите: bash scripts/rk3528/get_gigaedge.sh. Проверка — вкладка «Система»"},
         {"key": "mode", "label": "Режим", "type": "select", "live": True,
@@ -168,7 +232,13 @@ SETTINGS = [
         {"key": "server_url", "label": "Адрес своего llama-server", "type": "text",
          "help": "Пусто — Руслана сама запускает models/gigaedge/llama-server"},
     ]},
-    {"id": "server", "title": "Сервер и клиенты", "file": "rooms", "fields": [
+    {"id": "asr", "group": "Сервер и клиенты", "title": "Распознавание речи", "file": "rooms", "fields": [
+        {"key": "asr_threads", "label": "Потоков на распознавание", "type": "number",
+         "help": "2 — обычно; больше — быстрее на длинных фразах, но меньше остаётся голосу и HA"},
+        {"key": "sherpa_model", "label": "Папка модели Vosk", "type": "text",
+         "help": "model-sherpa — по умолчанию. Маленькая модель экономит ~60 МБ, но ошибается чаще"},
+    ]},
+    {"id": "server", "group": "Сервер и клиенты", "title": "Сервер и клиенты", "file": "rooms", "fields": [
         {"key": "token", "label": "Ключ клиентов", "type": "secret",
          "help": "Тот же ключ вписывается в настройках каждого клиента ESP32"},
         {"key": "ui_password", "label": "Пароль этой страницы", "type": "secret",
@@ -570,21 +640,118 @@ class WebUI:
                  restart=self._restart_info())
         return d
 
+    # ---------------------------------------------------------------- модули и память
+    def api_modules_get(self, params):
+        import glob as _glob
+        loaded = getattr(self.core, "plugin_manifests", {})
+        disabled = set((self.core.plugin_options("core") or {}).get("disabled_plugins") or [])
+        mem = getattr(self.core, "plugin_memory", {})
+        items = []
+        for path in sorted(_glob.glob(os.path.join(ROOT, "plugins", "plugin_*.py"))):
+            mod = os.path.basename(path)[:-3]
+            info = MODULES.get(mod, {})
+            if info.get("hidden"):
+                continue
+            title = info.get("title") or (loaded.get(mod) or {}).get("name") or mod
+            items.append({"id": mod, "title": title, "help": info.get("help", ""),
+                          "group": info.get("group", "Прочее"), "required": bool(info.get("required")),
+                          "loaded": mod in loaded, "disabled": mod in disabled,
+                          "memory_mb": mem.get(mod)})
+        order = ["Основа", "Голос", "Умный дом", "Музыка и радио", "Навыки"]
+        items.sort(key=lambda m: order.index(m["group"]) if m["group"] in order else len(order))
+        return {"modules": items, "tts": getattr(self.core, "ttsEngineId", "")}
+
+    def api_modules_set(self, params):
+        opts = self.core.plugin_options("core")
+        want = {str(m) for m in params.get("disabled") or []}
+        for mod in list(want):
+            if MODULES.get(mod, {}).get("required"):
+                want.discard(mod)
+        engine = getattr(self.core, "ttsEngineId", "")
+        tts_mods = {"silero": "plugin_tts_silero", "piper": "plugin_tts_piper"}
+        if tts_mods.get(engine) in want:
+            other = "Piper" if engine == "silero" else "Silero"
+            raise ValueError(f"Сейчас Руслана говорит этим голосом. Сначала выберите {other} в «Голос» → "
+                             "«Движок озвучки» и перезапустите Руслану")
+        old = set(opts.get("disabled_plugins") or [])
+        if want != old:
+            opts["disabled_plugins"] = sorted(want)
+            self.core.save_plugin_options("core", opts)
+            self.restart_needed = True
+            logger.warning(f"Модули: выключены {', '.join(sorted(want)) or 'нет'} — нужен перезапуск")
+        return {"restart_needed": self.restart_needed, "changed": want != old}
+
+    def api_memory(self, params):
+        from jaa import _rss_mb
+        import runva_rooms
+        rss = _rss_mb()
+        parts = []
+        base = getattr(runva_rooms, "RSS_AT_IMPORT", None)
+        if base:
+            parts.append({"name": "Python и библиотеки", "mb": base})
+        if getattr(self.server, "asr_memory", None) is not None:
+            parts.append({"name": f"Распознавание речи ({self.server.asr.name})", "mb": self.server.asr_memory})
+        loaded = getattr(self.core, "plugin_manifests", {})
+        for mod, mb in sorted(getattr(self.core, "plugin_memory", {}).items(), key=lambda x: -x[1]):
+            if mb >= 1:
+                title = MODULES.get(mod, {}).get("title") or (loaded.get(mod) or {}).get("name") or mod
+                parts.append({"name": f"Модуль: {title}", "mb": mb})
+        for name, mb in getattr(self.core, "component_memory", {}).items():
+            parts.append({"name": name, "mb": mb})
+        known = sum(p["mb"] for p in parts)
+        if rss is not None:
+            parts.append({"name": "Набрано за время работы (кэши, буферы, фрагментация)", "mb": max(0, rss - known)})
+        extra = []
+        try:
+            st = self._gigaedge().status(self.core) if self._gigaedge_loaded() else {}
+            if st.get("rss_mb"):
+                extra.append({"name": "GigaEdge: llama-server (отдельный процесс)", "mb": st["rss_mb"]})
+        except Exception:
+            pass
+        return {"rss": rss, "parts": parts, "separate": extra, "trim": getattr(self.sysmon, "trim_stats", None)}
+
     # ---------------------------------------------------------------- GigaEdge (тест)
     @staticmethod
     def _gigaedge():
         import plugins.plugin_gigaedge as ge_plugin
         return ge_plugin
 
+    def _gigaedge_loaded(self):
+        return "plugin_gigaedge" in getattr(self.core, "plugin_manifests", {})
+
     def api_gigaedge_status(self, params):
+        if not self._gigaedge_loaded():
+            return {"not_loaded": True}
         return self._gigaedge().status(self.core)
 
     def api_gigaedge_test(self, params):
+        if not self._gigaedge_loaded():
+            raise ValueError("Модуль GigaEdge выключен («Настройки» → «Модули»)")
         return self._gigaedge().web_test(self.core, str(params.get("text") or ""),
                                          dry_run=bool(params.get("dry_run", True)), room=str(params.get("room") or ""))
 
     def api_gigaedge_refresh(self, params):
+        if not self._gigaedge_loaded():
+            raise ValueError("Модуль GigaEdge выключен («Настройки» → «Модули»)")
         return self._gigaedge().web_refresh(self.core)
+
+    # ---------------------------------------------------------------- Assist из Home Assistant
+    def _assist(self):
+        if "plugin_ha_assist" not in getattr(self.core, "plugin_manifests", {}):
+            raise ValueError("Модуль «Assist из Home Assistant» выключен («Настройки» → «Модули»)")
+        import plugins.plugin_ha_assist as assist
+        return assist
+
+    def api_assist_test(self, params):
+        return self._assist().web_test(self.core, str(params.get("text") or ""), str(params.get("room") or ""))
+
+    def api_assist_agents(self, params):
+        return {"agents": self._assist().web_agents(self.core)}
+
+    def api_assist_last(self, params):
+        if "plugin_ha_assist" not in getattr(self.core, "plugin_manifests", {}):
+            return {"not_loaded": True, "last": []}
+        return {"last": self._assist().web_last()}
 
     def _restart_info(self):
         o = self.server.options
@@ -838,7 +1005,8 @@ class WebUI:
                     value = ", ".join(str(v) for v in (value or []))
                 item["value"] = value
                 fields.append(item)
-            sections.append({"id": sec["id"], "title": sec["title"], "fields": fields})
+            sections.append({"id": sec["id"], "title": sec["title"], "group": sec.get("group", "Другое"),
+                             "fields": fields})
         return {"sections": sections, "restart_needed": self.restart_needed}
 
     def api_settings_set(self, params):
@@ -880,10 +1048,9 @@ class WebUI:
 
     def api_voice_test(self, params):
         opts = self.core.plugin_options("plugin_tts_silero")
-        if opts is None:
-            raise ValueError("Голос Silero не загружен")
-        opts["speaker"] = str(params.get("speaker") or opts.get("speaker", "xenia"))
-        self.core.save_plugin_options("plugin_tts_silero", opts)
+        if params.get("speaker") and opts is not None:
+            opts["speaker"] = str(params.get("speaker") or opts.get("speaker", "xenia"))
+            self.core.save_plugin_options("plugin_tts_silero", opts)
         return self.api_room_say({"id": params.get("room"), "text": "Привет! Я Руслана. Так звучит мой голос."})
 
     def api_server_restart(self, params):

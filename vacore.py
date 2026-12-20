@@ -48,6 +48,7 @@ class VACore(JaaCore):
         self.useTTSCache = False
         self.tts_cache_dir = "tts_cache"
         self.ttsEngineId = ""
+        self.component_memory = {}       # «часть Русланы» -> МБ, добавленные при загрузке (вкладка «Система»)
         self.playWavEngineId = ""
         self.normalization_engine = ""
 
@@ -109,22 +110,38 @@ class VACore(JaaCore):
                 self.print_error(f"Ошибка инициализации нормализатора {self.normalization_engine}", e)
                 self.normalization_engine = "none"
 
-        if self.ttsEngineId not in self.ttss and "silero" in self.ttss:
-            # прежние настройки ("vosk"): vosk-tts больше нет, голос — Silero
-            logger.warning(f"Движка озвучки «{self.ttsEngineId}» нет — использую Silero (сохраняю в options/core.json)")
-            self.ttsEngineId = "silero"
+        if self.ttsEngineId not in self.ttss:
+            # прежние настройки ("vosk") или модуль голоса выключен — берём доступный
+            other = next((e for e in ("silero", "piper") if e in self.ttss), None)
+            if other:
+                logger.warning(f"Движка озвучки «{self.ttsEngineId}» нет — использую {other} (сохраняю в options/core.json)")
+                self.ttsEngineId = other
+                try:
+                    opts = self.plugin_options("core")
+                    if opts is not None:
+                        opts["ttsEngineId"] = other
+                        self.save_plugin_options("core", opts)
+                except Exception as e:
+                    logger.debug(f"не сохранил ttsEngineId: {e}")
+        from jaa import _rss_mb
+        install = {"silero": "bash scripts/rk3528/get_tts_silero.sh", "piper": "bash scripts/rk3528/get_tts_piper.sh"}
+        # выбранный движок, а если он не встал (не скачан голос) — другой доступный, чтобы не остаться немой
+        engines = [self.ttsEngineId] + [e for e in ("silero", "piper") if e in self.ttss and e != self.ttsEngineId]
+        for engine in engines:
             try:
-                opts = self.plugin_options("core")
-                if opts is not None:
-                    opts["ttsEngineId"] = "silero"
-                    self.save_plugin_options("core", opts)
+                rss = _rss_mb()
+                self.ttss[engine][0](self)
+                if rss is not None:
+                    self.component_memory[f"Голос ({engine}): модель"] = max(0, (_rss_mb() or rss) - rss)
+                if engine != self.ttsEngineId:
+                    logger.warning(f"Озвучка «{self.ttsEngineId}» не загрузилась — говорю голосом {engine}")
+                self.ttsEngineId = engine
+                break
             except Exception as e:
-                logger.debug(f"не сохранил ttsEngineId: {e}")
-        try:
-            self.ttss[self.ttsEngineId][0](self)
-        except Exception as e:
-            self.print_error("Ошибка инициализации озвучки — ответы будут только текстом. "
-                             "Голос Silero ставится так: bash scripts/rk3528/get_tts_silero.sh", e)
+                hint = f" Голос ставится так: {install[engine]}" if engine in install else ""
+                self.print_error(f"Ошибка инициализации озвучки «{engine}».{hint}", e)
+        else:
+            logger.warning("Ни один голос не загрузился — ответы будут только текстом")
             self.ttsEngineId = "console"
 
         for name, (init, _) in self.fuzzy_processors.items():
