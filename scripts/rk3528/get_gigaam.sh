@@ -7,10 +7,12 @@
 # Что делает:
 #   1. отдельное окружение Python ~/.cache/ruslana-gigaam/venv с PyTorch (CPU) и официальным пакетом gigaam —
 #      окружение Русланы не трогается;
-#   2. скачивает GigaAM v4 (rnnt и ctc) с сервера Сбера (cdn.chatwm.opensmodel.sberdevices.ru, ~1 ГБ каждая);
+#   2. скачивает GigaAM v4 (rnnt и ctc) с сервера Сбера (cdn.chatwm.opensmodel.sberdevices.ru, ~470 МБ каждая);
 #   3. переводит в ONNX и сжимает кодировщик в int8 (так же, как в GigaEdge SDK):
 #      models/gigaam/v4_rnnt_int8, models/gigaam/v4_ctc_int8 (+ полные fp32 рядом).
-# Экспорт берёт до ~2,5 ГБ памяти: на 4 ГБ лучше на это время остановить Руслану (systemctl --user stop ruslana).
+# Экспорт берёт до ~3 ГБ памяти. Если свободной памяти с подкачкой меньше, скрипт на время экспорта
+# добавит файл подкачки 4 ГБ (/var/tmp/ruslana-gigaam.swap, нужен sudo) и потом уберёт его.
+# Руслану на это время лучше остановить: systemctl --user stop ruslana.
 #
 # Потом: python3 scripts/asr_bench.py --prepare  и  python3 scripts/asr_bench.py
 
@@ -48,12 +50,30 @@ if [ "$WHAT" = "all" ]; then
     "$VENV/bin/pip" install -q "sherpa-onnx${SV:+==$SV}" || true
 fi
 
+# ---- временная подкачка: экспорт держит в памяти модель (~950 МБ fp32) и собранный граф ONNX (~1 ГБ)
+SWAP=/var/tmp/ruslana-gigaam.swap
+need_mb=4500
+have_mb=$(awk '/MemAvailable/ {a=$2} /SwapFree/ {s=$2} END {print int((a+s)/1024)}' /proc/meminfo)
+if [ "$have_mb" -lt "$need_mb" ] && [ ! -e "$SWAP" ]; then
+    say "Свободно памяти с подкачкой ${have_mb} МБ, нужно ~${need_mb}: добавляю временную подкачку 4 ГБ ($SWAP)"
+    sudo fallocate -l 4G "$SWAP" || sudo dd if=/dev/zero of="$SWAP" bs=1M count=4096 status=none
+    sudo chmod 600 "$SWAP"
+    sudo mkswap -q "$SWAP"
+    sudo swapon -p -10 "$SWAP"          # ниже приоритетом, чем zram: сначала сжатая память, потом eMMC
+    trap 'sudo swapoff "$SWAP" 2>/dev/null; sudo rm -f "$SWAP"; echo "Временная подкачка убрана"' EXIT
+fi
+
 say "Экспорт GigaAM v4 в ONNX и сжатие в int8"
 "$VENV/bin/python" - "$DEST" "$WORK/weights" <<'PY'
-import glob, os, shutil, sys, time
+import gc, glob, os, shutil, sys, time
 dest, cache = sys.argv[1], sys.argv[2]
 import gigaam
+import gigaam.utils
 from onnxruntime.quantization import QuantType, quantize_dynamic
+
+# export_onnx делает deepcopy(model).float(): вторая копия модели в fp32 (~950 МБ) — на приставке это
+# лишний гигабайт. Модель после экспорта нам не нужна, поэтому экспортируем её саму, без копии.
+gigaam.utils.copy.deepcopy = lambda obj, memo=None: obj
 
 for name in ("v4_rnnt", "v4_ctc"):
     fp32 = os.path.join(dest, f"{name}_fp32")
@@ -62,13 +82,15 @@ for name in ("v4_rnnt", "v4_ctc"):
         print(f"{name}: уже есть, пропускаю ({int8})")
         continue
     t0 = time.time()
-    print(f"{name}: загрузка весов (с сервера Сбера, первый раз ~1 ГБ)…", flush=True)
-    model = gigaam.load_model(name, fp16_encoder=False, device="cpu", download_root=cache)
+    print(f"{name}: загрузка весов (с сервера Сбера, первый раз ~470 МБ)…", flush=True)
+    # веса в файле — fp16; в fp32 модель переводится уже при экспорте
+    model = gigaam.load_model(name, device="cpu", download_root=cache)
     shutil.rmtree(fp32, ignore_errors=True)
     os.makedirs(fp32)
     print(f"{name}: экспорт в ONNX…", flush=True)
     model.to_onnx(fp32)
     del model
+    gc.collect()
     onnx_files = sorted(glob.glob(os.path.join(fp32, "*.onnx")), key=os.path.getsize)
     if not onnx_files:
         sys.exit(f"{name}: экспорт не создал .onnx")
