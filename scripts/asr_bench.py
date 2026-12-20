@@ -115,6 +115,26 @@ def prepare(args):
             continue
         rows[rel] = (heard, "нет")
         added += 1
+    # текст из имени файла обрезан до 40 знаков — подставляем полный, распознав запись Vosk.
+    # Так же чиним строки, где текст всё ещё совпадает с обрезком из имени (их не правили вручную).
+    def from_name(rel):
+        m = re.match(r"\d{8}-\d{6}_[^_]+_\d+_(.*)\.wav$", os.path.basename(rel))
+        return (m.group(1) if m else "").replace("_", " ").strip()
+    todo = [rel for rel, (text, ok) in rows.items() if from_name(rel) and text == from_name(rel)]
+    if todo:
+        print(f"Распознаю Vosk {len(todo)} записей, чтобы подставить полный текст (в имени файла он обрезан)…")
+        full = run_worker("vosk", RUSLANA_PY, todo, args)
+        if full:
+            fixed = 0
+            for res in full["results"]:
+                text = res["texts"].get("raw", "").strip()
+                old, ok = rows[res["file"]]
+                if text and text != old:
+                    rows[res["file"]] = (text, "нет")      # текст изменился — проверьте заново
+                    fixed += 1
+            print(f"Полный текст подставлен в {fixed} строк (они помечены «нет»)")
+        else:
+            print("Не удалось распознать Vosk — оставляю текст из имён файлов (он обрезан до 40 знаков!)")
     os.makedirs(os.path.dirname(REFS), exist_ok=True)
     with open(REFS, "w", encoding="utf-8") as f:
         f.write("# запись<TAB>что сказано на самом деле<TAB>проверено: да/нет\n")
@@ -207,6 +227,25 @@ def worker(args):
     json.dump(out, sys.stdout, ensure_ascii=False)
 
 
+def run_worker(name, py, files, args):
+    if not (os.path.exists(py) or shutil.which(py)):
+        print(f"{name}: нет {py}, пропускаю")
+        return None
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+    json.dump(files, tmp, ensure_ascii=False)
+    tmp.close()
+    try:
+        cmd = [py, os.path.abspath(__file__), "--worker", name, "--worker-files", tmp.name,
+               "--threads", str(args.threads)] + (["--vosk-threads", str(args.vosk_threads)] if args.vosk_threads else [])
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        os.unlink(tmp.name)
+    if p.returncode != 0:
+        print(f"{name}: ошибка\n{p.stderr[-2000:]}")
+        return None
+    return json.loads(p.stdout[p.stdout.index("{"):])
+
+
 # ---------------------------------------------------------------- замер
 def bench(args):
     if not os.path.exists(REFS):
@@ -228,25 +267,14 @@ def bench(args):
             continue
         engines.append((name, GIGAAM_PY))
     files = [r[0] for r in rows]
-    tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
-    json.dump(files, tmp, ensure_ascii=False)
-    tmp.close()
     results = {}
     total_audio = sum(len(read_wav(os.path.join(ROOT, f))) / 32000 for f in files)
     print(f"{len(rows)} записей, {total_audio:.0f} с речи, проверенных {sum(r[2] for r in rows)}\n")
     for name, py in engines:
-        if not (os.path.exists(py) or shutil.which(py)):
-            print(f"{name}: нет {py}, пропускаю")
-            continue
         print(f"{name}: распознаю…", flush=True)
-        cmd = [py, os.path.abspath(__file__), "--worker", name, "--worker-files", tmp.name,
-               "--threads", str(args.threads)] + (["--vosk-threads", str(args.vosk_threads)] if args.vosk_threads else [])
-        p = subprocess.run(cmd, capture_output=True, text=True)
-        if p.returncode != 0:
-            print(f"{name}: ошибка\n{p.stderr[-2000:]}")
-            continue
-        results[name] = json.loads(p.stdout[p.stdout.index("{"):])
-    os.unlink(tmp.name)
+        r = run_worker(name, py, files, args)
+        if r is not None:
+            results[name] = r
     if not results:
         sys.exit("Ни одна модель не отработала")
 
