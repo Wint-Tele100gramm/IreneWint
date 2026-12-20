@@ -426,7 +426,7 @@ def status(core) -> dict:
             "running": _state["assistant"] is not None and _state["client"].health(),
             "external": bool((o.get("server_url") or "").strip()), "rss_mb": rss,
             "error": "; ".join(x for x in (_state["server_error"], _state["house_error"]) if x), "devices": len(house.devices), "source": house.source, "scene": house.text,
-            "issues": house.issues[:20], "server_log": list(_state["log"])[-15:], "last": list(_state["last"]),
+            "issues": house.issues[:200], "server_log": list(_state["log"])[-15:], "last": list(_state["last"]),
             "files": {"server_bin": os.path.isfile(o.get("server_bin", "")),
                       "model": os.path.isfile(o.get("model_path", ""))}}
 

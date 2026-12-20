@@ -742,13 +742,18 @@ class HaRest:
                 house.source = "без зон: ни реестр, ни шаблон HA не ответили"
             return house.build(states, areas, **kw)
         has_expose = any(r["expose"] is not None for r in reg.values())
-        keep, areas = [], {}
+        keep, areas, closed = [], {}, []
         for st in states:
-            r = reg.get(st.get("entity_id"))
+            eid = st.get("entity_id", "")
+            r = reg.get(eid)
             if r is not None:
                 if r["hidden"] or r["disabled"] or r["category"]:
                     continue
                 if assist_only and has_expose and not r["expose"]:
+                    if eid.split(".")[0] in ("light", "switch", "cover", "climate", "fan", "humidifier",
+                                             "vacuum", "valve", "scene", "script", "input_boolean"):
+                        name = (st.get("attributes") or {}).get("friendly_name") or eid
+                        closed.append(f"не открыта для Assist: {eid} «{name}»" + (f" [{r['area']}]" if r["area"] else ""))
                     continue
                 areas[st["entity_id"]] = r["area"]
             elif assist_only and has_expose:
@@ -756,6 +761,7 @@ class HaRest:
             keep.append(st)
         if assist_only and has_expose:
             house.source += ", только доступные Assist"
+        house.closed = closed
         short = {eid: r["own"] for eid, r in reg.items() if r.get("own")}
         # имя задано целиком («Реле туалета Туалет»), но начинается с имени устройства «Реле туалета»
         for st in keep:
@@ -764,7 +770,9 @@ class HaRest:
             full = ((st.get("attributes") or {}).get("friendly_name") or "").strip()
             if dn and full.lower().startswith(dn.lower() + " ") and len(full) > len(dn) + 1:
                 short[st["entity_id"]] = full[len(dn) + 1:].strip()
-        return house.build(keep, areas, short=short, **kw)
+        house.build(keep, areas, short=short, **kw)
+        house.issues += closed       # управляемые сущности, которых модель не видит из-за фильтра Assist
+        return house
 
 
 # ---------------------------------------------------------------- llama-server
