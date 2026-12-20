@@ -121,6 +121,7 @@ def start_with_options(core: VACore, manifest: dict):
     # для plugin_radio: тот же плеер, линии и комнаты
     core.music_start = _start
     core.music_target_player = _target_player
+    core.music_stop = lambda core_: cmd_stop(core_, "")       # «стоп» сервера комнат: музыку в комнате команды
     _install_ducking(core)
     if getattr(core, "radio_enabled", False):
         # «включи радио» — интернет-радио (plugin_radio), а не «Моя волна»
@@ -856,18 +857,23 @@ def _run(core, func, *args, announce=None, need_token=True):
         core.say("Яндекс Музыка не настроена. Войдите в Яндекс в веб-интерфейсе")
         return
     room = getattr(core, "current_room", None)
+    server = getattr(core, "rooms_server", None)
+    token = server.task_token(room) if server is not None else None
 
     def say(text):
         # ответ — в ту комнату, где была команда (поток команд сам знает текущую комнату)
-        server = getattr(core, "rooms_server", None)
         if server is not None:
-            server.run_in_commands(room, lambda: core.say(text))
+            server.run_in_commands(room, lambda: core.say(text), token=token)
         else:
             core.say(text)
 
     def worker():
         try:
             result = func(*args)
+            if server is not None and server.cancelled(room, token):
+                # пока искали и запускали, сказали «стоп» — выключаем то, что успело заиграть
+                server.run_in_commands(room, lambda: cmd_stop(core, ""))
+                return
             if announce:
                 text = announce(result) if callable(announce) else announce
                 if text:

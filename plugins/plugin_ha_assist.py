@@ -159,9 +159,11 @@ def handle(core, text, fallback=None, source=""):
     key = getattr(room, "id", None) or "local"
     room_name = (getattr(room, "name", "") or "").strip()
 
+    token = server.task_token(room) if server is not None else None
+
     def in_room(fn):
         if server is not None:
-            server.run_in_commands(room, fn)
+            server.run_in_commands(room, fn, token=token)       # после «стоп» ответ не прозвучит
         else:
             fn()
 

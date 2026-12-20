@@ -162,10 +162,11 @@ def ask(core: VACore, question: str):
     title = "Gemini"
     done = threading.Event()
     order = threading.Lock()                  # «Сейчас подумаю» не должно прозвучать после ответа
+    token = server.task_token(room) if server is not None else None
 
     def say_in_room(text):
         if server is not None:
-            server.run_in_commands(room, lambda: core.say(text))
+            server.run_in_commands(room, lambda: core.say(text), token=token)
         else:
             core.say(text)
 

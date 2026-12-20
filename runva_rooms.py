@@ -29,6 +29,10 @@
 #                             {"type":"volume","value":0..100} {"type":"error","message":"..."}
 #                             {"type":"config","gain":..,"vad":..,"hang":..,"agc":true,"agc_max":30}
 #                             {"type":"meter","enable":true|false}   (живой индикатор, пока открыт веб-интерфейс)
+#                             {"type":"stop"}  — «стоп»: сразу замолчать, выбросить недоигранный ответ (прошивка 3.8+;
+#                              старые доигрывают то, что уже в буфере, — около 0,3 с)
+#                             (3.8+: "barge" в caps — клиент слушает и во время ответа, чтобы услышать «стоп»;
+#                              в config/state ключ "barge")
 #   сервер -> клиент, binary: PCM s16le mono с частотой из tts_start (ответ Русланы)
 #
 # Музыка (прошивка 3.0+, "snap" в caps) идёт не здесь, а через Snapcast: клиент сам подключается к snapserver
@@ -100,7 +104,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 OPTIONS_FILE = os.path.join(ROOT, "options", "rooms.json")   # все настройки Русланы — в папке options
 OLD_OPTIONS_FILE = os.path.join(ROOT, "runva_rooms.json")    # здесь они лежали до версии с одной папкой
 # настройки микрофона клиента (2.0+; aec/ns — 3.1+ на S3; wake/wake_cut — прошивка «-wake»)
-MIC_KEYS = ("gain", "vad", "hang", "agc", "agc_max", "aec", "ns", "wake", "wake_cut", "wake_word")
+MIC_KEYS = ("gain", "vad", "hang", "agc", "agc_max", "aec", "ns", "wake", "wake_cut", "wake_word", "barge")
 SNAP_RATE = 22050            # частота потоков Snapcast (scripts/rk3528/snapserver.conf) — на ней играют клиенты 3.0+
 
 
@@ -117,6 +121,10 @@ class Room:
         self.local = local
         self.connected = True
         self.speaking = False                 # сейчас звучит ответ — микрофон этой комнаты игнорируем
+        self.epoch = 0                        # растёт на каждом «стоп»: всё, что начато раньше, отменяется
+        self.last_cmd = 0.0                   # когда в комнате была последняя команда (ответ может ещё готовиться)
+        self.stopped_at = 0.0
+        self.barge_audio_at = 0.0             # когда приходил звук во время ответа (клиент 3.8+ слушает «стоп»)
         self.mute_until = 0.0
         self.volume = server.options["default_volume"]
         self.level = 0                        # громкость последней фразы (для выбора комнаты)
@@ -140,9 +148,13 @@ class Room:
 
     # --- приём звука (вызывается из asyncio) ---
     def feed(self, pcm: bytes):
-        barge_in = self.local and self.server.options.get("barge_in")
+        # во время ответа слушаем только приставку с эхоподавлением и клиентов 3.8+, которые сами шлют звук
+        # во время ответа (чтобы услышать «стоп»)
+        barge_in = (self.local and self.server.options.get("barge_in")) or (not self.local and self.info.get("barge"))
         if not barge_in and (self.speaking or time.time() < self.mute_until):
             return
+        if barge_in and not self.local and (self.speaking or time.time() < self.mute_until):
+            self.barge_audio_at = time.time()
         try:
             self.audio_q.put_nowait(pcm)
         except queue.Full:
@@ -207,8 +219,9 @@ class Room:
                     elif text:
                         parts.append(text)
                 else:
-                    if self.speaking and partial and self.server.is_stop_phrase(partial):
-                        self.server.interrupt(self, partial)
+                    if self.speaking and partial and self.server.is_stop_phrase(partial) and \
+                            time.time() - self.stopped_at > 3:
+                        self.server.stop_room(self, partial)
                     if partial and not self.wake_sent and self.server.has_name(partial):
                         self.wake_sent = True
                         self.send_json({"type": "wake"})
@@ -246,8 +259,22 @@ class Room:
                 logger.info(f"{self.name}: «{words[0]}» — хвост имени, убираю")
                 text = " ".join(words[1:])
             text = self.server.core.voiceAssNames[0] + " " + text
-        if self.speaking and self.server.is_stop_phrase(text) and not self.server.has_name(text):
-            self.server.interrupt(self, text)   # "стоп" во время ответа — просто замолчать
+        if self.server.is_stop_command(text):
+            # «стоп», «хватит», «остановись», «довольно» — прервать всё в этой комнате: ответ, музыку, сигнал
+            # таймера, диалог, ещё не готовые ответы. С именем — всегда; без имени — если здесь что-то происходит
+            if time.time() - self.stopped_at < 3:
+                return                          # уже остановили по началу фразы
+            named = self.server.has_name(text)
+            if named or (self.server.options.get("stop_without_name", True) and self.server.room_busy(self)):
+                if self.server.stop_room(self, text) or not named:
+                    return
+                # «Руслана, стоп», а здесь ничего не происходит — команде «стоп» музыки (вдруг играет в другой
+                # комнате); «довольно», «остановись» — тем же словом, чтобы не ушло нейросети
+                text = f"{self.server.core.voiceAssNames[0]} стоп"
+        elif not self.local and time.time() - self.barge_audio_at < 2.5:
+            # фраза начата, пока звучал ответ: клиент слушает в это время только ради «стоп». Остальное —
+            # скорее всего, сама Руслана из динамика (вдруг она произнесёт своё имя)
+            logger.info(f"{self.name}: «{text}» — сказано во время ответа, не команда")
             return
         # тихо сказанное имя детектор речи клиента иногда режет надвое: «ири» + «на привет» -> «руслана привет»
         now = time.time()
@@ -287,7 +314,7 @@ class Room:
             rate, pcm = resample(rate, pcm, SNAP_RATE)
         self.speaking = True
         try:
-            self.server.run_coro(self._send_audio(rate, pcm), wait=True, timeout=len(pcm) / (rate * 2) + 15)
+            self.server.run_coro(self._send_audio(rate, pcm, self.epoch), wait=True, timeout=len(pcm) / (rate * 2) + 15)
         except Exception as e:
             logger.warning(f"{self}: не удалось отправить звук: {e}")
         finally:
@@ -305,9 +332,12 @@ class Room:
         rate0 = None
         sent = 0.0                               # секунд звука уже отдано
         t0 = 0.0
+        epoch = self.epoch
         self.speaking = True
         try:
             for rate, pcm in pieces:
+                if self.epoch != epoch:
+                    break                        # «стоп»: дальше не синтезируем и не отправляем
                 if not pcm:
                     continue
                 if "snap" in self.caps and rate != SNAP_RATE:
@@ -328,12 +358,16 @@ class Room:
                         time.sleep(ahead - 0.3)
                     if not self.connected:
                         return
+                    if self.epoch != epoch:
+                        break
                     part = pcm[i:i + chunk]
                     self.server.run_coro(self.ws.send(part), wait=True, timeout=10)
                     sent += len(part) / bps
         except Exception as e:
             logger.warning(f"{self}: не удалось отправить звук: {e}")
         finally:
+            if hasattr(pieces, "close"):
+                pieces.close()
             if rate0 is not None and self.connected:
                 try:
                     self.server.run_coro(self.ws.send(json.dumps({"type": "tts_end"})), wait=True, timeout=10)
@@ -342,7 +376,7 @@ class Room:
             self.speaking = False
             self.mute_until = time.time() + 0.4
 
-    async def _send_audio(self, rate, pcm):
+    async def _send_audio(self, rate, pcm, epoch=None):
         # отдаём звук в темпе воспроизведения (с запасом 0,3 с впереди): буфер клиента невелик,
         # а если его переполнить, клиент перестаёт обслуживать сеть и соединение рвётся
         chunk = self.server.options["tts_chunk_bytes"]
@@ -355,6 +389,8 @@ class Room:
             ahead = i / bytes_per_sec - (loop.time() - started)
             if ahead > lead:
                 await asyncio.sleep(ahead - lead)
+            if epoch is not None and self.epoch != epoch:
+                break                                # «стоп»
             await self.ws.send(pcm[i:i + chunk])
         await self.ws.send(json.dumps({"type": "tts_end"}))
 
@@ -391,6 +427,7 @@ class RoomServer:
         self.pending_timer = None
         self.pending_lock = threading.Lock()
         self.context_room = None
+        self.cur_token = (None, 0)                # (комната, epoch) задачи в потоке команд — для «стоп»
         self.say_everywhere = False               # отложенное событие, а его комната отключилась — во все комнаты
         self._in_broadcast = False
 
@@ -423,8 +460,19 @@ class RoomServer:
             from web_ui import WebUI
             self.ui = WebUI(self)
 
-    def run_in_commands(self, room, fn, wait=False, timeout=60):
-        """Выполнить fn в потоке команд (ядро не потокобезопасно) от имени комнаты room (None — приставка)."""
+    def run_in_commands(self, room, fn, wait=False, timeout=60, token=None):
+        """Выполнить fn в потоке команд (ядро не потокобезопасно) от имени комнаты room (None — приставка).
+        token — task_token(room) в начале задачи: если с тех пор сказали «стоп», fn не выполнится."""
+        if token is not None:
+            if self.cancelled(room, token):
+                return None
+            inner = fn
+
+            def fn():
+                if self.cancelled(room, token):
+                    return None
+                return inner()
+            fn._token = token
         if not wait:
             self.cmd_q.put(("call", room, fn))
             return
@@ -521,11 +569,71 @@ class RoomServer:
             return fut.result(timeout)
         return fut
 
-    STOP_WORDS = ("стоп", "хватит", "замолчи", "помолчи", "перестань", "тихо", "заткнись", "отмена")
+    STOP_WORDS = {"стоп", "хватит", "остановись", "остановитесь", "стой", "довольно", "замолчи", "помолчи",
+                  "перестань", "прекрати", "тихо", "заткнись", "отмена", "отмени", "отбой", "умолкни", "цыц"}
+    STOP_FILLER = {"пожалуйста", "всё", "все", "уже", "ну", "же", "давай", "слышишь", "эй", "ой", "так", "а",
+                   "говорить", "болтать", "играть", "это"}
 
     def is_stop_phrase(self, text: str) -> bool:
+        """Начало фразы во время ответа: в последних словах есть «стоп» (быстро, по промежуточному тексту)."""
         words = text.split()
         return any(w in self.STOP_WORDS for w in words[-3:])
+
+    def is_stop_command(self, text: str) -> bool:
+        """Вся фраза — «стоп» («Руслана, хватит», «стоп, стоп», «довольно уже», «перестань говорить»)."""
+        names = set(self.core.voiceAssNames)
+        words = [w for w in text.replace("ё", "е").split() if w not in names]
+        words = [w.replace("е", "ё") if w == "все" else w for w in words]
+        return 0 < len(words) <= 4 and any(w in self.STOP_WORDS for w in words) and \
+            all(w in self.STOP_WORDS or w in self.STOP_FILLER for w in words)
+
+    def room_busy(self, room) -> bool:
+        """В комнате что-то происходит — «стоп» без имени относится к Руслане."""
+        if room.speaking or time.time() - room.last_cmd < 30:
+            return True
+        if self.core.context is not None and self.context_room in (room, None):
+            return True
+        return self._music_of(room.id)["playing"]
+
+    def stop_room(self, room, heard="", source="голос"):
+        """«Стоп»: замолчать и отменить всё, что начато в комнате (из любого потока, не ждёт поток команд)."""
+        room.epoch += 1
+        room.stopped_at = time.time()
+        what = []
+        if room.speaking:
+            what.append("ответ")
+            if room.local:
+                self.interrupt(room, heard)
+            else:
+                room.send_json({"type": "stop"})     # клиент 3.8+ выбрасывает недоигранное; поток отправки — сам
+        if self.core.context is not None and self.context_room in (room, None):
+            what.append("разговор")
+            self.cmd_q.put(("call", room, self.core.context_clear))
+        try:
+            music = self._music_of(room.id)["playing"]
+        except Exception:
+            music = False
+        stop_music = getattr(self.core, "music_stop", None)
+        if music and stop_music is not None:
+            what.append("музыку")
+            self.cmd_q.put(("call", room, lambda: stop_music(self.core)))
+        if time.time() - room.last_cmd < 30:
+            what.append("начатые команды")
+        if what:
+            room.send_json({"type": "idle"})
+            logger.warning(f"{room.name}: «{heard}» ({source}) — стоп: {', '.join(what)}")
+            if self.ui:
+                self.ui.on_phrase(room, heard or "стоп", True)
+        else:
+            logger.info(f"{room.name}: «{heard}» ({source}) — здесь нечего останавливать")
+        return what
+
+    def task_token(self, room):
+        """Метка начатой задачи: передать в run_in_commands(token=…) — после «стоп» её ответ не прозвучит."""
+        return getattr(room, "epoch", 0) if room is not None else 0
+
+    def cancelled(self, room, token) -> bool:
+        return room is not None and token is not None and getattr(room, "epoch", 0) != token
 
     def starts_command(self, text: str) -> bool:
         """Фраза начинается с одной из команд как есть («на паузу») — первое слово не трогаем."""
@@ -633,6 +741,11 @@ class RoomServer:
                     core._update_timers()
                     continue
                 core.current_room = room
+                if room is not None:
+                    # ответы этой задачи не звучат, если в комнате с тех пор сказали «стоп»
+                    self.cur_token = (room, getattr(text, "_token", room.epoch) if kind == "call" else room.epoch)
+                    if kind == "cmd":
+                        room.last_cmd = time.time()
                 if kind == "call":
                     text()           # здесь text — функция (продолжение диалога после таймаута)
                 else:
@@ -668,6 +781,9 @@ class RoomServer:
                 self.broadcast(text)
                 return
             room = core.current_room
+            if self._stopped(room):
+                logger.info(f"{room.name}: «{text}» не озвучиваю — сказали «стоп»")
+                return
             if room is None or room.local:
                 return self._play_local(room, local_say, text)
             if not room.connected:
@@ -687,6 +803,8 @@ class RoomServer:
                                       local_fn=lambda: self._local_wav_volume(path))
                 return
             room = core.current_room
+            if self._stopped(room):
+                return
             if room is None or room.local:
                 return self._play_local(room, self._local_wav_volume, path)
             if room.connected:
@@ -695,6 +813,10 @@ class RoomServer:
         core.play_voice_assistant_speech = routed
         core.play_wav = routed_wav
         core.say_in_all_rooms = self.broadcast
+
+    def _stopped(self, room):
+        tok_room, tok = self.cur_token
+        return room is not None and tok_room is room and room.epoch != tok
 
     def _local_wav_volume(self, path):
         """Проиграть WAV на динамике приставки с громкостью local_volume."""

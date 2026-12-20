@@ -984,10 +984,13 @@ class Turn:
 class Executor:
     """Выполняет вызовы модели через HA. ha — объект с методами state(entity_id) и call(domain, service, data)."""
 
-    def __init__(self, house: House, ha, dry_run=False):
+    def __init__(self, house: House, ha, dry_run=False, cancelled=None):
         self.house, self.ha, self.dry_run = house, ha, dry_run
+        self.cancelled = cancelled            # () -> True: сказали «стоп» — оставшиеся вызовы не выполнять
 
     def run(self, name, args) -> str:
+        if self.cancelled is not None and self.cancelled():
+            return result_text(error="CANCELLED")
         try:
             value = self._run(name, args)
             return result_text(value, has_value=value is not _NO_VALUE) if value is not _NO_VALUE \

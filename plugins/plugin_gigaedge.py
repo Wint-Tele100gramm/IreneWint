@@ -293,7 +293,8 @@ def _remember(entry):
 
 
 # ---------------------------------------------------------------- ход
-def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=False, source="тест"):
+def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=False, source="тест",
+              cancelled=None):
     """Синхронно: фраза -> модель -> вызовы -> ответ. Для веб-интерфейса и потоков плагина."""
     o = core.plugin_options(modname)
     if _state["assistant"] is None:
@@ -311,7 +312,7 @@ def run_query(core, text, dry_run=None, room_name=None, key="test", use_history=
     room = room_name if room_name is not None else _room_name(core, house)
     system = ge.system_prompt(o.get("persona", ""), room)
     dry = o.get("dry_run", False) if dry_run is None else dry_run
-    ex = ge.Executor(house, _HA(core), dry_run=dry)
+    ex = ge.Executor(house, _HA(core), dry_run=dry, cancelled=cancelled)
     turn = _state["assistant"].ask(text, system, house, ex, key=key, use_history=use_history,
                                    quick=bool(o.get("quick_reply", True)), persona=o.get("persona", ""),
                                    room=room, expand_lights=bool(o.get("expand_lights", True)))
@@ -333,15 +334,18 @@ def handle(core: VACore, text: str, fallback=None, source="") -> bool:
     server = getattr(core, "rooms_server", None)
     key = getattr(room, "id", None) or "local"
 
+    token = server.task_token(room) if server is not None else None
+
     def in_room(fn):
         if server is not None:
-            server.run_in_commands(room, fn)
+            server.run_in_commands(room, fn, token=token)       # после «стоп» ответ не прозвучит
         else:
             fn()
 
     def work():
         try:
-            turn, d = run_query(core, text, key=key, use_history=True, source=SOURCES.get(source, "голос"))
+            turn, d = run_query(core, text, key=key, use_history=True, source=SOURCES.get(source, "голос"),
+                                cancelled=(lambda: server.cancelled(room, token)) if server is not None else None)
         except Exception as e:
             journal.warning(f"GigaEdge: «{text}»: {e}")
             if fallback is not None:

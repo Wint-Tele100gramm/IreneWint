@@ -229,6 +229,7 @@ function connect() {
       case "reply": add("her", m.text, time()); break;
       case "tts_start": ttsStart(m.rate || 22050); break;
       case "tts_end": ttsEnd(); break;
+      case "stop": stopVoice(); setStatus(""); break;   // «стоп»: замолчать сразу
       case "wake": wakeUntil = Date.now() + 6000; setStatus("Слушаю продолжение…"); break;
       case "idle": wakeUntil = 0; if (!capturing) setStatus(""); break;
       case "volume": setVolume(m.value); break;

@@ -249,8 +249,9 @@ SETTINGS = [
         {"key": "arbitration_ms", "label": "Окно выбора комнаты, мс", "type": "number", "live": True,
          "help": "Если фразу услышали несколько клиентов — ответит тот, где громче"},
         {"key": "log_heard", "label": "Писать в журнал все услышанные фразы", "type": "bool", "live": True},
-        {"key": "stop_without_name", "label": "«Стоп», «хватит», «выключи радио» без имени выключают музыку там, где она играет",
-         "type": "bool", "live": True},
+        {"key": "stop_without_name", "label": "«Стоп» без имени", "type": "bool", "live": True,
+         "help": "«Стоп», «хватит», «довольно», «выключи радио» без «Руслана» прерывают ответ, музыку, таймер и "
+                 "разговор в комнате, где что-то происходит. Выключено — только «Руслана, стоп»"},
         {"key": "dump_audio", "label": "Записывать фразы в WAV (папка)", "type": "text", "live": True,
          "help": "Например /tmp/ruslana-dump; пусто — не записывать. Записи слушаются на вкладке «Журнал»"},
         {"key": "cpu_boost", "label": "Максимальная частота процессора на время речи", "type": "bool", "live": True,
@@ -818,7 +819,7 @@ class WebUI:
         for key, (lo, hi) in limits.items():
             if key in params:
                 cfg[key] = max(lo, min(hi, int(params[key])))
-        for key in ("agc", "aec", "ns", "wake"):
+        for key in ("agc", "aec", "ns", "wake", "barge"):
             if key in params:
                 cfg[key] = bool(params[key])
         if not cfg:
@@ -920,6 +921,14 @@ class WebUI:
         room = self.server.rooms.get(params.get("id") or "")
         text = str(params.get("text") or "Проверка связи. Меня хорошо слышно?").strip()
         self.server.run_in_commands(room, lambda: self.core.say(text))
+        return True
+
+    def api_room_stop(self, params):
+        """Кнопка «Стоп» в карточке комнаты — то же, что «Руслана, стоп»."""
+        room = self.server.rooms.get(params.get("id") or "")
+        if room is None:
+            raise ValueError("Нет такой комнаты")
+        self.server.stop_room(room, "стоп", source="кнопка на странице")
         return True
 
     def api_room_assign(self, params):

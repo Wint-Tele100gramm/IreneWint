@@ -15,6 +15,8 @@
 //         на сервер только команду после него
 //  - 3.7: скетч RuslanaClient, метка RUSLANA_FW, сетевое имя ruslana-<комната>; настройки из прежней прошивки
 //         переносятся сами при первом запуске
+//  - 3.8.0: «стоп» — сервер присылает {"type":"stop"}, клиент сразу замолкает и выбрасывает недоигранный ответ;
+//           микрофон может слушать и во время ответа (настройка barge), чтобы ответ можно было прервать голосом
 //  - 3.7.4: усилитель снова выключается через 3 с после звука (включённый, он шумит в микрофоны: фразы не
 //           заканчивались до предела 12 с)
 //  - 3.7.3: обновление по Wi-Fi докачивает прошивку после обрыва связи;
@@ -102,6 +104,7 @@ struct Settings {
   bool ns = DEFAULT_NS;
   bool wake = DEFAULT_WAKE;               // слушать слово активации на клиенте (прошивка с WAKE_WORD 1)
   int wakeCut = 0;                        // порог слова, % (0 — из модели)
+  bool barge = DEFAULT_BARGE;             // слушать во время ответа (чтобы услышать «стоп»)
 } cfg;
 float micGain = 4.0f;                    // линейное усиление из cfg.micGainDb
 bool gainDirty = false;                  // автоусиление поменяло усиление — сохранить позже
@@ -129,6 +132,7 @@ inline bool wakeMode() { return false; }
 StreamBufferHandle_t audioBuf;
 volatile bool playing = false;       // идёт ответ (от tts_start до конца звука)
 volatile bool ttsEnded = false;      // сервер прислал весь ответ
+volatile bool ttsStopped = false;    // сервер сказал «стоп»: недоигранное выбросить, новые куски не брать
 volatile int pendingRate = 22050;
 volatile uint32_t playEndMs = 0;
 
@@ -230,6 +234,7 @@ void readSettings(const char* ns) {
   cfg.ns = prefs.getBool("ns", DEFAULT_NS);
   cfg.wake = prefs.getBool("wake", DEFAULT_WAKE);
   cfg.wakeCut = prefs.getInt("wakecut", 0);
+  cfg.barge = prefs.getBool("barge", DEFAULT_BARGE);
   prefs.end();
 }
 
@@ -274,6 +279,7 @@ void saveSettings() {
   prefs.putBool("ns", cfg.ns);
   prefs.putBool("wake", cfg.wake);
   prefs.putInt("wakecut", cfg.wakeCut);
+  prefs.putBool("barge", cfg.barge);
   prefs.end();
   gainDirty = false;
   gainSavedAt = millis();
@@ -620,6 +626,17 @@ void playerTask(void*) {
     // ответ Русланы: пересчитываем в частоту усилителя
     memset(tts, 0, sizeof(tts));
     int nt = 0;
+    if (playing && ttsStopped) {
+      // «стоп» от сервера: выбрасываем всё, что накоплено, и заканчиваем ответ (музыка продолжается)
+      while (xStreamBufferReceive(audioBuf, ttsIn, sizeof(ttsIn), 0) > 0) {
+      }
+      ttsHave = 0;
+      ttsReady = false;
+      playEndMs = millis();
+      playing = false;
+      led(false);
+      continue;
+    }
     if (playing) {
       size_t avail = xStreamBufferBytesAvailable(audioBuf);
       if (!ttsReady && (avail >= (size_t)pendingRate * 2 * 150 / 1000 || ttsEnded)) {   // запас 150 мс
@@ -880,6 +897,7 @@ void fillMicState(JsonDocument& doc) {
   doc["hang"] = cfg.hangMs;
   doc["agc"] = cfg.agc;
   doc["agc_max"] = cfg.agcMaxDb;
+  doc["barge"] = cfg.barge;
 #if MIC_AEC
   if (micproc::ready) {
     doc["aec"] = cfg.aec;
@@ -916,6 +934,7 @@ void sendHello() {
   caps.add("meter");
   caps.add("agc");
   caps.add("ota");                         // обновление прошивки через сервер
+  caps.add("barge");                       // «стоп» во время ответа: {"type":"stop"} и настройка barge
   doc["target"] = FW_TARGET;
   if (snapParser) caps.add("snap");        // музыка через Snapcast: сервер шлёт голос на 22050 Гц
 #if MIC_AEC
@@ -949,6 +968,7 @@ void applyServerConfig(JsonDocument& doc) {
   if (doc["agc_max"].is<int>()) cfg.agcMaxDb = constrain(doc["agc_max"].as<int>(), 0, 30);
   if (doc["aec"].is<bool>()) cfg.aec = doc["aec"].as<bool>();
   if (doc["ns"].is<bool>()) cfg.ns = doc["ns"].as<bool>();
+  if (doc["barge"].is<bool>()) cfg.barge = doc["barge"].as<bool>();
 #if WAKE_WORD
   if (doc["wake"].is<bool>()) cfg.wake = doc["wake"].as<bool>();
   if (doc["wake_cut"].is<int>()) {
@@ -990,10 +1010,20 @@ void onText(uint8_t* payload, size_t length) {
     if (!playing) xStreamBufferReset(audioBuf);
     pendingRate = doc["rate"] | 22050;
     ttsEnded = false;
+    ttsStopped = false;
     playing = true;
     led(true);
   } else if (!strcmp(t, "tts_end")) {
     ttsEnded = true;
+  } else if (!strcmp(t, "stop")) {
+    // «стоп»: задача воспроизведения выбросит недоигранное и замолчит (буфер — её, здесь не трогаем)
+    if (playing) {
+      ttsStopped = true;
+      ttsEnded = true;
+      Serial.println("Сервер: стоп — прерываю ответ");
+    }
+    wakeUntil = 0;
+    wakeAfterPlay = false;
   } else if (!strcmp(t, "wake")) {
     // сервер ждёт команду (сказали только «Руслана») или продолжение разговора (игра, вопрос)
     if (wakeMode() && playing) wakeAfterPlay = true;   // слушать начнём, когда договорим ответ
@@ -1043,7 +1073,7 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       onText(payload, length);
       break;
     case WStype_BIN:
-      if (playing) {
+      if (playing && !ttsStopped) {
         // если буфер полон — ждём: TCP притормозит сервер, и звук не потеряется
         // сервер шлёт звук в темпе воспроизведения, поэтому буфер не переполняется;
         // долго не ждём, чтобы не перестать отвечать на пинги и не потерять соединение
@@ -1355,10 +1385,12 @@ void processMic() {
 
 // Кадр микрофона (в frame16): слово активации, начало и конец речи, отправка
 void handleFrame(float rms, int clipped) {
-  bool muted = playing || millis() - playEndMs < MIC_MUTE_AFTER_TTS_MS;
+  bool ttsNow = playing || millis() - playEndMs < MIC_MUTE_AFTER_TTS_MS;
+  bool muted = ttsNow && !cfg.barge;
   if (!muted && rms > meterPeak) meterPeak = rms;
 
-  // пока звучит ответ (и чуть после) — микрофон не слушаем, иначе Руслана услышит саму себя
+  // пока звучит ответ (и чуть после) — микрофон не слушаем, иначе Руслана услышит саму себя.
+  // С настройкой barge слушаем: сервер ищет в этой речи только «стоп» (остальное отбрасывает)
   if (muted) {
     if (inSpeech) endSpeech();
     prerollCount = 0;
@@ -1367,7 +1399,7 @@ void handleFrame(float rms, int clipped) {
 
   if (!wsConnected) return;
 
-  if (wakeAfterPlay) {
+  if (wakeAfterPlay && !ttsNow) {
     // сервер ждёт продолжения разговора, а мы как раз договорили ответ: слушаем без слова активации
     wakeAfterPlay = false;
     wakeUntil = millis() + WAKE_LISTEN_MS;
@@ -1431,7 +1463,8 @@ void handleFrame(float rms, int clipped) {
     }
     // фоновый шум медленно подстраивается; пока играет музыка, она и есть фон — следуем за ней в обе стороны
     bool musicNow = millis() - musicHeardAt < 600;
-    if (musicNow) noiseFloor = 0.95f * noiseFloor + 0.05f * rms;
+    bool ttsEcho = ttsNow && !(MIC_AEC && cfg.aec);   // голос своего динамика без эхоподавления — тоже фон
+    if (musicNow || ttsEcho) noiseFloor = 0.95f * noiseFloor + 0.05f * rms;
     else if (rms < noiseFloor * 2.0f || noiseFloor < 50) noiseFloor = 0.97f * noiseFloor + 0.03f * rms;
     if (noiseFloor < 30) noiseFloor = 30;
 
@@ -1442,14 +1475,15 @@ void handleFrame(float rms, int clipped) {
 
     // с эхоподавлением музыка в микрофоне почти не слышна — порог обычный
     bool echoLeft = musicNow && !(MIC_AEC && cfg.aec);
-    float threshold = max(noiseFloor * (echoLeft ? MUSIC_VAD_RATIO : VAD_START_RATIO), (float)cfg.vadLevel);
+    float ratio = ttsEcho ? BARGE_VAD_RATIO : (echoLeft ? MUSIC_VAD_RATIO : VAD_START_RATIO);
+    float threshold = max(noiseFloor * ratio, (float)cfg.vadLevel);
     loudFrames = (rms > threshold) ? loudFrames + 1 : 0;
     // со словом активации речь отправляется, только пока ждём команду (после слова или «wake» от сервера)
-    bool listening = !wakeMode() || millis() < wakeUntil;
+    bool listening = !wakeMode() || millis() < wakeUntil || ttsNow;   // во время ответа — ради «стоп»
     if (loudFrames >= VAD_START_FRAMES && listening) {
       inSpeech = true;
-      wakeHeard = wakeMode();
-      speechWithMusic = musicNow;
+      wakeHeard = wakeMode() && !ttsNow;   // «стоп» во время ответа — без слова: сервер поймёт и так
+      speechWithMusic = musicNow || ttsNow;
       silenceMs = 0;
       speechMs = 0;
       levelSum = 0;
@@ -1468,7 +1502,7 @@ void handleFrame(float rms, int clipped) {
   }
 
   // идёт речь
-  if (millis() - musicHeardAt < 600) speechWithMusic = true;
+  if (millis() - musicHeardAt < 600 || playing) speechWithMusic = true;
   queueFrame(frame16);
   speechMs += 20;
   levelSum += (uint32_t)rms;

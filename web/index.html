@@ -596,6 +596,13 @@ function renderRooms(force) {
           box("aec", "Эхоподавление", "Убирает из микрофона музыку и голос своего динамика — Руслана слышит команды поверх музыки"),
           box("ns", "Шумоподавление", "Убирает ровный фон: вентилятор, гул")));
       }
+      if ((r.caps || []).includes("barge")) {
+        // клиент 3.8+: слушать «стоп» и во время ответа (без эхоподавления — только если стоит близко к динамику)
+        const b = el("input", { type: "checkbox", checked: !!r.barge });
+        b.addEventListener("change", async () => { try { await mic("barge", b.checked); renderRooms(true); } catch (e) { toast(e.message); } });
+        card.append(el("label", { class: "row", title: "Клиент не выключает микрофон, пока говорит Руслана: можно прервать ответ словом «стоп». " +
+          "Без эхоподавления динамик заглушает голос — тогда говорите громче или ближе" }, b, el("span", {}, "Слышать «стоп» во время ответа")));
+      }
       if ((r.caps || []).includes("wake")) {
         // слово активации на клиенте (прошивка «-wake»): без него вся речь идёт на сервер, как в обычной прошивке
         const word = r.wake_word || "Руслана";
@@ -628,7 +635,9 @@ function renderRooms(force) {
       say.addEventListener("blur", () => roomsFocus = false);
       const go = async () => { await act(call("room.say", { id: r.id, text: say.value }), "Отправлено"); say.value = ""; };
       say.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-      card.append(el("div", { class: "row" }, say, el("button", { class: "btn", onclick: go }, say.value ? "Сказать" : "Проверить звук")));
+      card.append(el("div", { class: "row" }, say, el("button", { class: "btn", onclick: go }, say.value ? "Сказать" : "Проверить звук"),
+        el("button", { class: "btn danger", title: "Как «Руслана, стоп»: замолчать, выключить музыку, отменить начатое",
+          onclick: () => act(call("room.stop", { id: r.id }), "Остановлено") }, "■ Стоп")));
     } else if (r.assigned) {
       card.append(el("div", { class: "row" }, el("span", { class: "grow sub" }, "Назначение сохранено на сервере"),
         el("button", { class: "btn danger", onclick: () => act(call("room.forget", { id: r.id }), "Забыто") }, "Забыть")));

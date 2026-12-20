@@ -653,13 +653,16 @@ def cmd_step(core: VACore, phrase: str, d: int):
         core.say("У этой станции один эфир, без жанров")
         return
 
+    server = getattr(core, "rooms_server", None)
+    room = getattr(core, "current_room", None)
+    token = server.task_token(room) if server is not None else None
+
     def go():
         p._radio_loaded, p._radio_fails = False, 0
         res = p._play_radio()
-        server = getattr(core, "rooms_server", None)
         text = f"Включаю {res.describe()}" if res else "Радио не отвечает"
         if server is not None:
-            server.run_in_commands(getattr(core, "current_room", None), lambda: core.say(text))
+            server.run_in_commands(room, lambda: core.say(text), token=token)
         else:
             core.say(text)
 
@@ -694,10 +697,12 @@ def cmd_genres(core: VACore, phrase: str):
         core.say("Какой станции? Например: какие жанры у радио рекорд")
         return
 
+    server = getattr(core, "rooms_server", None)
+    room = getattr(core, "current_room", None)
+    token = server.task_token(room) if server is not None else None
+
     def go():
         genres = station.genres             # Рекорд может загрузиться с сайта — не в потоке распознавания
-        server = getattr(core, "rooms_server", None)
-        room = getattr(core, "current_room", None)
 
         def say():
             if len(genres) <= 1:
@@ -706,7 +711,7 @@ def cmd_genres(core: VACore, phrase: str):
                 _say_list(core, f"У станции {station.title} {len(genres)} {_plural(len(genres), 'жанр', 'жанра', 'жанров')}, например",
                           [g.title for g in genres])
         if server is not None:
-            server.run_in_commands(room, say)
+            server.run_in_commands(room, say, token=token)
         else:
             say()
 
