@@ -41,7 +41,7 @@ HOME_WORDS = re.compile(
     r"розетк|телевизор|чайник|бойлер|температур|влажност|яркост|сценари|кран|клапан|датчик)\w*", re.I)
 
 _state = {"proc": None, "log": deque(maxlen=60), "house": ge.House(), "house_error": "", "lock": threading.Lock(),
-          "assistant": None, "client": None, "server_error": "", "warm_key": None, "last": deque(maxlen=20), "started": 0.0}
+          "assistant": None, "client": None, "server_error": "", "warm_key": None, "warmed": set(), "warm_lock": threading.Lock(), "last": deque(maxlen=20), "started": 0.0}
 
 
 def start(core: VACore):
@@ -114,7 +114,7 @@ def _spawn(o):
             "-c", str(int(o.get("ctx", 3072))), "-t", str(int(o.get("threads", 3))),
             "-tb", str(int(o.get("threads_batch", 4))), "-b", "128", "-ub", "128", "-np", "1",
             "-fa", "on", "--swa-full", "--special", "--no-webui", "--temp", "0",
-            "--cache-ram", "256"]   # кэш промптов по комнатам (своя строка «Ты стоишь в …»)
+            "--cache-ram", "512"]   # кэш промптов по комнатам (своя строка «Ты стоишь в …»)
     args += (o.get("extra_args") or "").split()
     logger.info("GigaEdge: " + " ".join(args))
     _state["log"].append(f"{START_MARK} {time.strftime('%H:%M:%S')} ===")
@@ -213,6 +213,7 @@ def _refresh_house(core, force=False):
     if not force and house.devices and time.time() - house.time < float(o.get("refresh_minutes", 5)) * 60:
         return house
     with _state["lock"]:
+        before = house.text
         ha = _HA(core)
         if not ha.token:
             raise RuntimeError("Home Assistant не настроен (токен в настройках plugin_homeassistant)")
@@ -220,10 +221,12 @@ def _refresh_house(core, force=False):
                       with_area_only=bool(o.get("with_area_only")), assist_only=bool(o.get("assist_only", True)),
                       rename=o.get("rename") or [])
         _state["house_error"] = ""
-        for issue in house.issues[:10]:
-            journal.info(f"GigaEdge: {issue}")
-        journal.info(f"GigaEdge: в описании дома {len(house.devices)} устройств, {len(house.text)} знаков")
-        _state["warm_key"] = None
+        if house.text != before:
+            for issue in house.issues[:10]:
+                journal.info(f"GigaEdge: {issue}")
+            journal.info(f"GigaEdge: в описании дома {len(house.devices)} устройств, {len(house.text)} знаков")
+            if before and _state["assistant"] is not None:      # дом изменился — прогреть комнаты заново
+                threading.Thread(target=_warm, args=(core, None), name="gigaedge-warm", daemon=True).start()
         return house
 
 
@@ -234,18 +237,41 @@ def _room_name(core, house):
     return areas.get(name.lower(), "")
 
 
-def _warm(core, room_name):
-    """Заранее посчитать начало промпта (система + дом): запрос потом считает только свою фразу."""
+def _room_areas(core, house):
+    """Зоны HA, в которых стоят клиенты Русланы (по названию комнаты клиента), и «без комнаты»."""
+    areas = {d.area.lower(): d.area for d in house.devices.values() if d.area}
+    server = getattr(core, "rooms_server", None)
+    names = [""]
+    for room in list(getattr(server, "rooms", {}).values()) if server is not None else []:
+        area = areas.get((getattr(room, "name", "") or "").strip().lower())
+        if area and area not in names:
+            names.append(area)
+    return names
+
+
+def _warm(core, room_name=None):
+    """Заранее посчитать начало промпта (система + дом) — для каждой комнаты свой вариант: строка
+    «Ты стоишь в …» идёт перед домом, и без прогрева первая фраза в новой комнате читает весь дом заново
+    (на RK3528 ~17 с). llama-server хранит прогретые варианты в памяти (--cache-ram) и подставляет нужный."""
     o = core.plugin_options(modname)
     house = _state["house"]
-    system = ge.system_prompt(o.get("persona", ""), room_name or "")
-    key = (system, house.text)
-    if _state["assistant"] is None or not house.text or _state["warm_key"] == key:
+    if _state["assistant"] is None or not house.text:
         return
-    t0 = time.time()
-    _state["assistant"].warm(system, house.text)
-    _state["warm_key"] = key
-    logger.info(f"GigaEdge: прогрев {time.time() - t0:.1f} с")
+    rooms = [room_name or ""] if room_name is not None else _room_areas(core, house)
+    with _state["warm_lock"]:
+        if _state["warm_key"] != house.text:
+            _state["warm_key"], _state["warmed"] = house.text, set()
+        for room in rooms:
+            system = ge.system_prompt(o.get("persona", ""), room)
+            if system in _state["warmed"]:
+                continue
+            t0 = time.time()
+            _state["assistant"].warm(system, house.text)
+            _state["warmed"].add(system)
+            logger.info(f"GigaEdge: прогрев «{room or 'без комнаты'}» {time.time() - t0:.1f} с")
+        # последней прогреваем комнату по умолчанию — она останется в самом слоте
+        if room_name is None and rooms:
+            _state["assistant"].warm(ge.system_prompt(o.get("persona", ""), rooms[0]), house.text)
 
 
 # ---------------------------------------------------------------- ход
