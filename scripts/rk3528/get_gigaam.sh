@@ -41,8 +41,9 @@ if [ "$WHAT" = "all" ]; then
     [ -x "$VENV/bin/python" ] || "$PY" -m venv "$VENV"
     "$VENV/bin/pip" install -q --upgrade pip
     say "PyTorch для процессора (~200 МБ)"
-    "$VENV/bin/pip" install --index-url https://download.pytorch.org/whl/cpu "torch>=2.6" "torchaudio>=2.6" \
-        || "$VENV/bin/pip" install "torch>=2.6" "torchaudio>=2.6"
+    # 2.8: экспорт GigaAM использует torch.jit.trace, которого в новых версиях PyTorch уже нет
+    "$VENV/bin/pip" install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.*" "torchaudio==2.8.*" \
+        || "$VENV/bin/pip" install "torch==2.8.*" "torchaudio==2.8.*"
     say "gigaam ($GIGAAM_REV) и sherpa-onnx"
     "$VENV/bin/pip" install "gigaam @ git+https://github.com/salute-developers/GigaAM@$GIGAAM_REV"
     # та же версия sherpa-onnx, что у Русланы — чтобы при желании гонять и Vosk из этого окружения
@@ -61,6 +62,12 @@ if [ "$have_mb" -lt "$need_mb" ] && [ ! -e "$SWAP" ]; then
     sudo mkswap -q "$SWAP"
     sudo swapon -p -10 "$SWAP"          # ниже приоритетом, чем zram: сначала сжатая память, потом eMMC
     trap 'sudo swapoff "$SWAP" 2>/dev/null; sudo rm -f "$SWAP"; echo "Временная подкачка убрана"' EXIT
+fi
+
+if ! "$VENV/bin/python" -c 'import torch, sys; sys.exit(0 if hasattr(torch.jit, "trace") else 1)'; then
+    echo "В окружении PyTorch $("$VENV/bin/python" -c 'import torch; print(torch.__version__)') без torch.jit.trace —" \
+         "запустите без аргументов: bash scripts/rk3528/get_gigaam.sh (поставит PyTorch 2.8)" >&2
+    exit 1
 fi
 
 say "Экспорт GigaAM v4 в ONNX и сжатие в int8"
