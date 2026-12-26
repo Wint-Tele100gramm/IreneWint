@@ -819,12 +819,13 @@ class WebUI:
         room = self._room(params["id"])
         if "config" not in room.caps:
             raise ValueError("Прошивка клиента не умеет получать настройки — обновите её до 2.0")
-        limits = {"gain": (0, 30), "vad": (30, 5000), "hang": (300, 3000), "agc_max": (0, 30), "wake_cut": (30, 99)}
+        limits = {"gain": (0, 30), "vad": (30, 5000), "hang": (300, 3000), "agc_max": (0, 30), "wake_cut": (30, 99),
+                  "ns_level": (0, 2)}
         cfg = {}
         for key, (lo, hi) in limits.items():
             if key in params:
                 cfg[key] = max(lo, min(hi, int(params[key])))
-        for key in ("agc", "aec", "ns", "wake", "barge"):
+        for key in ("agc", "aec", "ns", "wake", "barge", "hpf", "ns_asr", "aec_hq"):
             if key in params:
                 cfg[key] = bool(params[key])
         if not cfg:

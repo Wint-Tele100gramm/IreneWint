@@ -104,7 +104,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 OPTIONS_FILE = os.path.join(ROOT, "options", "rooms.json")   # все настройки Русланы — в папке options
 OLD_OPTIONS_FILE = os.path.join(ROOT, "runva_rooms.json")    # здесь они лежали до версии с одной папкой
 # настройки микрофона клиента (2.0+; aec/ns — 3.1+ на S3; wake/wake_cut — прошивка «-wake»)
-MIC_KEYS = ("gain", "vad", "hang", "agc", "agc_max", "aec", "ns", "wake", "wake_cut", "wake_word", "barge")
+MIC_KEYS = ("gain", "vad", "hang", "agc", "agc_max", "aec", "ns", "wake", "wake_cut", "wake_word", "barge",
+            # 3.9: фильтр снизу, шумоподавление для сервера, его сила, точное эхоподавление, задержка эха
+            "hpf", "ns_asr", "ns_level", "aec_hq", "aec_hq_on", "echo_ms", "echo_corr")
 SNAP_RATE = 22050            # частота потоков Snapcast (scripts/rk3528/snapserver.conf) — на ней играют клиенты 3.0+
 
 
@@ -1061,6 +1063,10 @@ class RoomServer:
                     room.live_level = int(data.get("level", 0))
                     room.info["noise"] = int(data.get("noise", 0))
                     room.info["gain"] = data.get("gain", room.info.get("gain"))
+                    if "dsp" in data:                       # 3.9: нагрузка обработки звука, задержка эха
+                        room.info["dsp"] = int(data["dsp"])
+                    if "echo" in data:
+                        room.info["echo_ms"] = data["echo"]
                 elif t == "state":
                     room.info.update({k: data[k] for k in MIC_KEYS if k in data})
                     if "text_only" in data:

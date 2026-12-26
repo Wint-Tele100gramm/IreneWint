@@ -15,6 +15,9 @@
 //         на сервер только команду после него
 //  - 3.7: скетч RuslanaClient, метка RUSLANA_FW, сетевое имя ruslana-<комната>; настройки из прежней прошивки
 //         переносятся сами при первом запуске
+//  - 3.9.0: подготовка звука: фильтр снизу 90 Гц; шумоподавление — только для детектора речи и слова активации
+//           (на сервер — без него, настройка ns_asr); сила шумоподавления меняется на лету; клиент сам находит
+//           задержку эха и сдвигает опорный сигнал; точный режим эхоподавления (aec_hq); нагрузка обработки в «Комнатах»
 //  - 3.8.0: «стоп» — сервер присылает {"type":"stop"}, клиент сразу замолкает и выбрасывает недоигранный ответ;
 //           микрофон может слушать и во время ответа (настройка barge), чтобы ответ можно было прервать голосом
 //  - 3.7.4: усилитель снова выключается через 3 с после звука (включённый, он шумит в микрофоны: фразы не
@@ -105,6 +108,11 @@ struct Settings {
   bool wake = DEFAULT_WAKE;               // слушать слово активации на клиенте (прошивка с WAKE_WORD 1)
   int wakeCut = 0;                        // порог слова, % (0 — из модели)
   bool barge = DEFAULT_BARGE;             // слушать во время ответа (чтобы услышать «стоп»)
+  bool hpf = DEFAULT_HPF;                 // фильтр снизу HPF_HZ
+  bool nsAsr = DEFAULT_NS_ASR;            // на сервер — звук после шумоподавления
+  int nsLevel = NS_MODE;                  // сила шумоподавления 0..2
+  bool aecHq = DEFAULT_AEC_HQ;            // точное эхоподавление (после перезагрузки)
+  int32_t echoDelayUs = 0;                // найденный сдвиг опорного сигнала (сохраняется)
 } cfg;
 float micGain = 4.0f;                    // линейное усиление из cfg.micGainDb
 bool gainDirty = false;                  // автоусиление поменяло усиление — сохранить позже
@@ -171,6 +179,8 @@ bool dualMic = false;                         // работаем с двумя 
 int16_t frameB[FRAME];                        // кадр второго микрофона
 uint32_t glitchCount = 0;
 int16_t frame16[FRAME];
+int16_t frameVad[FRAME];                 // кадр после шумоподавления — для слова активации
+volatile int dspPct = -1;                // нагрузка обработки звука (задача микрофона), % от реального времени
 int16_t preroll[PREROLL_FRAMES][FRAME];
 float prerollLevel[PREROLL_FRAMES];      // уровень каждого кадра предзаписи (поиск паузы после слова активации)
 int prerollHead = 0, prerollCount = 0;
@@ -190,6 +200,18 @@ volatile bool meterOn = false;
 float meterPeak = 0;                 // максимум уровня за интервал
 uint32_t meterSentAt = 0;
 float hpPrevX[2] = {0, 0}, hpPrevY[2] = {0, 0};   // фильтр постоянной составляющей (по слоту)
+float hpZ1[2] = {0, 0}, hpZ2[2] = {0, 0};           // фильтр снизу HPF_HZ (бикуад Баттерворта, по слоту)
+float hpB0 = 1, hpB1 = 0, hpB2 = 0, hpA1 = 0, hpA2 = 0;
+
+void hpfInit() {
+  float w0 = 2.0f * (float)M_PI * HPF_HZ / SAMPLE_RATE, cw = cosf(w0), alpha = sinf(w0) / (2.0f * 0.7071f);
+  float a0 = 1.0f + alpha;
+  hpB0 = (1.0f + cw) / 2.0f / a0;
+  hpB1 = -(1.0f + cw) / a0;
+  hpB2 = hpB0;
+  hpA1 = -2.0f * cw / a0;
+  hpA2 = (1.0f - alpha) / a0;
+}
 
 // ---------------- светодиод и усилитель ----------------
 void led(bool on) {
@@ -235,6 +257,11 @@ void readSettings(const char* ns) {
   cfg.wake = prefs.getBool("wake", DEFAULT_WAKE);
   cfg.wakeCut = prefs.getInt("wakecut", 0);
   cfg.barge = prefs.getBool("barge", DEFAULT_BARGE);
+  cfg.hpf = prefs.getBool("hpf", DEFAULT_HPF);
+  cfg.nsAsr = prefs.getBool("nsasr", DEFAULT_NS_ASR);
+  cfg.nsLevel = constrain(prefs.getInt("nslvl", NS_MODE), 0, 2);
+  cfg.aecHq = prefs.getBool("aechq", DEFAULT_AEC_HQ);
+  cfg.echoDelayUs = prefs.getInt("echodly", 0);
   prefs.end();
 }
 
@@ -280,6 +307,11 @@ void saveSettings() {
   prefs.putBool("wake", cfg.wake);
   prefs.putInt("wakecut", cfg.wakeCut);
   prefs.putBool("barge", cfg.barge);
+  prefs.putBool("hpf", cfg.hpf);
+  prefs.putBool("nsasr", cfg.nsAsr);
+  prefs.putInt("nslvl", cfg.nsLevel);
+  prefs.putBool("aechq", cfg.aecHq);
+  prefs.putInt("echodly", cfg.echoDelayUs);
   prefs.end();
   gainDirty = false;
   gainSavedAt = millis();
@@ -898,10 +930,19 @@ void fillMicState(JsonDocument& doc) {
   doc["agc"] = cfg.agc;
   doc["agc_max"] = cfg.agcMaxDb;
   doc["barge"] = cfg.barge;
+  doc["hpf"] = cfg.hpf;
 #if MIC_AEC
   if (micproc::ready) {
     doc["aec"] = cfg.aec;
     doc["ns"] = cfg.ns;
+    doc["ns_asr"] = cfg.nsAsr;
+    doc["ns_level"] = cfg.nsLevel;
+    doc["aec_hq"] = cfg.aecHq;
+    doc["aec_hq_on"] = micproc::aecHq;     // точный режим запустился (или не хватило памяти)
+    if (micproc::echoMs > -999) {
+      doc["echo_ms"] = roundf(micproc::echoMs * 10) / 10;
+      doc["echo_corr"] = roundf(micproc::echoCorr * 100) / 100;
+    }
   }
 #endif
 #if WAKE_WORD
@@ -939,6 +980,7 @@ void sendHello() {
   if (snapParser) caps.add("snap");        // музыка через Snapcast: сервер шлёт голос на 22050 Гц
 #if MIC_AEC
   if (micproc::ready) caps.add("aec");     // эхо- и шумоподавление: переключатели в веб-интерфейсе
+  if (micproc::ready) caps.add("dsp");     // 3.9: шумоподавление только для детектора, сила NS, точный AEC, задержка эха
 #endif
 #if WAKE_WORD
   if (wakeword::ready) caps.add("wake");   // слово активации на клиенте: звук приходит только после него
@@ -969,6 +1011,19 @@ void applyServerConfig(JsonDocument& doc) {
   if (doc["aec"].is<bool>()) cfg.aec = doc["aec"].as<bool>();
   if (doc["ns"].is<bool>()) cfg.ns = doc["ns"].as<bool>();
   if (doc["barge"].is<bool>()) cfg.barge = doc["barge"].as<bool>();
+  if (doc["hpf"].is<bool>()) cfg.hpf = doc["hpf"].as<bool>();
+  if (doc["ns_asr"].is<bool>()) cfg.nsAsr = doc["ns_asr"].as<bool>();
+  if (doc["ns_level"].is<int>()) {
+    cfg.nsLevel = constrain(doc["ns_level"].as<int>(), 0, 2);
+#if MIC_AEC
+    micproc::nsWant = cfg.nsLevel;          // задача микрофона пересоздаст шумоподавление сама
+#endif
+  }
+  bool reboot = false;
+  if (doc["aec_hq"].is<bool>() && doc["aec_hq"].as<bool>() != cfg.aecHq) {
+    cfg.aecHq = doc["aec_hq"].as<bool>();
+    reboot = true;                          // фильтр эхоподавления создаётся при запуске
+  }
 #if WAKE_WORD
   if (doc["wake"].is<bool>()) cfg.wake = doc["wake"].as<bool>();
   if (doc["wake_cut"].is<int>()) {
@@ -985,13 +1040,28 @@ void applyServerConfig(JsonDocument& doc) {
                 cfg.ns ? "вкл" : "выкл");
   Serial.printf("Настройки с сервера: усиление %.1f дБ%s, порог %d, пауза %d мс\n", cfg.micGainDb,
                 cfg.agc ? " (авто)" : "", cfg.vadLevel, cfg.hangMs);
+  Serial.printf("Настройки с сервера: фильтр снизу %s, шумоподавление %d%s, эхоподавление %s\n", cfg.hpf ? "вкл" : "выкл",
+                cfg.nsLevel, cfg.nsAsr ? " (и для сервера)" : " (только для детектора)", cfg.aecHq ? "точное" : "лёгкое");
   sendMicState();
+  if (reboot) {
+    Serial.println("Режим эхоподавления изменён — перезагрузка");
+    delay(300);
+    ESP.restart();
+  }
 }
 
 void sendMeter(float level) {
-  char buf[128];
-  snprintf(buf, sizeof(buf), "{\"type\":\"meter\",\"level\":%d,\"noise\":%d,\"gain\":%.1f,\"speech\":%s}",
-           (int)level, (int)noiseFloor, cfg.micGainDb, inSpeech ? "true" : "false");
+  char buf[192];
+  float echo = -1000;
+#if MIC_AEC
+  echo = micproc::echoMs;
+#endif
+  snprintf(buf, sizeof(buf), "{\"type\":\"meter\",\"level\":%d,\"noise\":%d,\"gain\":%.1f,\"speech\":%s,\"dsp\":%d%s",
+           (int)level, (int)noiseFloor, cfg.micGainDb, inSpeech ? "true" : "false", (int)dspPct, echo > -999 ? "" : "}");
+  if (echo > -999) {
+    size_t n = strlen(buf);
+    snprintf(buf + n, sizeof(buf) - n, ",\"echo\":%.1f}", echo);
+  }
   ws.sendTXT(buf);
 }
 
@@ -1271,6 +1341,12 @@ int toPcm16(const int32_t* clean, int slot, int16_t* out) {
     float y = x - hpPrevX[slot] + 0.995f * hpPrevY[slot];
     hpPrevX[slot] = x;
     hpPrevY[slot] = y;
+    if (cfg.hpf) {                             // фильтр снизу HPF_HZ (транспонированная форма II)
+      float z = hpB0 * y + hpZ1[slot];
+      hpZ1[slot] = hpB1 * y - hpA1 * z + hpZ2[slot];
+      hpZ2[slot] = hpB2 * y - hpA2 * z;
+      y = z;
+    }
     int32_t s = (int32_t)y;
     if (s > 32767) { s = 32767; clipped++; }
     if (s < -32768) { s = -32768; clipped++; }
@@ -1296,8 +1372,9 @@ bool captureFrame(MicFrame& out) {
   size_t bytesRead = 0;
   if (micRead(micRaw, sizeof(micRaw), &bytesRead, 100) != ESP_OK) return false;
   if (bytesRead < sizeof(micRaw)) return false;
+  int64_t busyFrom = esp_timer_get_time();
 #if MIC_AEC
-  micproc::noteFrame(FRAME, esp_timer_get_time());   // время кадра — для сопоставления с динамиком
+  micproc::noteFrame(FRAME, busyFrom);   // время кадра — для сопоставления с динамиком
 #endif
   trackMicSlot();
 
@@ -1312,21 +1389,41 @@ bool captureFrame(MicFrame& out) {
   }
   if (glitches) glitchCount += glitches;
 
+  const int16_t* vad = frameA;            // по нему — уровень (детектор речи, автоусиление) и слово активации
 #if MIC_AEC
 #if MIC_COUNT >= 2
   if (dualMic) {
-    // два микрофона: эхоподавление на каждом, разделение источников, выбор лучшего канала, шумоподавление
-    if (!micproc::processDual(frameA, frameB, FRAME, cfg.aec, cfg.ns, frameA)) memset(frameA, 0, sizeof(frameA));
+    // два микрофона: эхоподавление на каждом, разделение источников, выбор лучшего канала
+    if (!micproc::processDual(frameA, frameB, FRAME, cfg.aec, frameA)) memset(frameA, 0, sizeof(frameA));
   } else
 #endif
-  // эхоподавление (музыка и голос своего динамика) и шумоподавление; уровень — уже по очищенному звуку
-  if (cfg.aec || cfg.ns) micproc::process(frameA, FRAME, cfg.aec, cfg.ns);
+  // эхоподавление: музыка и голос своего динамика
+  micproc::process(frameA, FRAME, cfg.aec);
+  // шумоподавление: детектору речи и слову активации — всегда (если включено), серверу — по настройке ns_asr
+  if (cfg.ns && micproc::ready) {
+    micproc::nsRun(frameA, out.vad, FRAME);
+    if (cfg.nsAsr) memcpy(frameA, out.vad, sizeof(frameA));
+  } else {
+    memcpy(out.vad, frameA, sizeof(frameA));
+  }
+  vad = out.vad;
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+  memcpy(out.vad, frameA, sizeof(frameA));  // S3 без эхоподавления: слово активации — по тому же звуку
 #endif
   uint64_t sq = 0;
-  for (int i = 0; i < FRAME; i++) sq += (int64_t)frameA[i] * frameA[i];
+  for (int i = 0; i < FRAME; i++) sq += (int64_t)vad[i] * vad[i];
   memcpy(out.pcm, frameA, sizeof(frameA));
   out.rms = sqrtf((float)sq / FRAME);
   out.clipped = clipped > 32767 ? 32767 : clipped;
+  // нагрузка: доля времени кадра, занятая обработкой (среднее за секунду)
+  static int64_t busySum = 0;
+  static int busyFrames = 0;
+  busySum += esp_timer_get_time() - busyFrom;
+  if (++busyFrames >= 50) {
+    dspPct = (int)(busySum * 100 / (50 * 20000));
+    busySum = 0;
+    busyFrames = 0;
+  }
   return true;
 }
 
@@ -1370,6 +1467,11 @@ void processMic() {
     if (t == __atomic_load_n(&micHead, __ATOMIC_ACQUIRE)) break;
     const MicFrame& f = micRing[t % micRingSize];
     memcpy(frame16, f.pcm, sizeof(frame16));
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    memcpy(frameVad, f.vad, sizeof(frameVad));
+#else
+    memcpy(frameVad, f.pcm, sizeof(frameVad));
+#endif
     float rms = f.rms;
     int clipped = f.clipped;
     micTail = t + 1;
@@ -1411,7 +1513,7 @@ void handleFrame(float rms, int clipped) {
       wakeUntil = 0;
       led(false);
     }
-    if (wakeword::feed(frame16, FRAME)) {
+    if (wakeword::feed(frameVad, FRAME)) {     // слово — по звуку после шумоподавления, как до 3.9
       wakeword::peak = 0;
       wakeUntil = millis() + WAKE_LISTEN_MS;
       led(true);
@@ -1684,12 +1786,14 @@ void setup() {
   if (!storage) storage = (uint8_t*)heap_caps_malloc(AUDIO_BUF_BYTES + 1, MALLOC_CAP_8BIT);
   if (storage) audioBuf = xStreamBufferCreateStatic(AUDIO_BUF_BYTES, 1, storage, &audioBufCtl);
   if (!audioBuf) Serial.println("!! Не хватило памяти под буфер звука");
+  hpfInit();
   setupMic();
   setupAmp();
 #if MIC_AEC
-  if (psramFound() && micproc::init(NS_MODE))
-    Serial.printf("Эхо- и шумоподавление готово (кусок %d отсчётов): %s / %s\n", micproc::chunk,
-                  cfg.aec ? "вкл" : "выкл", cfg.ns ? "вкл" : "выкл");
+  if (psramFound() && micproc::init(cfg.nsLevel, cfg.aecHq, cfg.echoDelayUs))
+    Serial.printf("Эхо- и шумоподавление готово (кусок %d отсчётов, %s, сдвиг эха %d мкс): %s / %s\n", micproc::chunk,
+                  micproc::aecHq ? "точное" : "лёгкое", (int)cfg.echoDelayUs, cfg.aec ? "вкл" : "выкл",
+                  cfg.ns ? "вкл" : "выкл");
   else
     Serial.println("!! Эхоподавление не запустилось (нужна PSRAM) — микрофон без него");
 #if MIC_COUNT >= 2
@@ -1704,7 +1808,7 @@ void setup() {
     if (!crashed && micproc::ready) {
       prefs.putBool("afe_try", true);
       prefs.end();
-      bool ok = micproc::initDual(cfg.aec, cfg.ns);
+      bool ok = micproc::initDual(cfg.aec);
       prefs.begin(PREFS_NS, false);
       prefs.putBool("afe_try", false);
       Serial.println(ok ? "Решётка из двух микрофонов готова (ESP-SR AFE)" : "!! Решётка не запустилась — один микрофон");
@@ -1749,6 +1853,15 @@ void loop() {
     sendMeter(meterPeak);
     meterPeak = 0;
   }
+#if MIC_AEC
+  if (micproc::echoChanged) {                // нашли задержку эха — запомнить и показать в веб-интерфейсе
+    micproc::echoChanged = false;
+    cfg.echoDelayUs = (int32_t)micproc::autoDelayUs;
+    Serial.printf("Эхо приходит через %.1f мс — сдвиг опорного сигнала %d мкс\n", micproc::echoMs, (int)cfg.echoDelayUs);
+    saveSettings();
+    if (wsConnected) sendMicState();
+  }
+#endif
   // подобранное автоусиление сохраняем нечасто — флеш-память не любит частую запись
   if (gainDirty && !inSpeech && millis() - gainSavedAt > AGC_SAVE_MS) {
     saveSettings();

@@ -503,6 +503,37 @@ function renderMusic() {
       + "«перенеси музыку на кухню», «выключи музыку везде». Или выберите линию в карточке комнаты."
       : "snapserver не запущен — музыка играет только на этом компьютере."));
 }
+// подготовка звука клиента 3.9 (ESP32-S3): фильтр снизу, шумоподавление для сервера, его сила, точный AEC
+function dspRows(r, mic) {
+  const set = async (key, v, warn) => {
+    if (warn && !confirm(warn)) return renderRooms(true);
+    try { await mic(key, v); renderRooms(true); } catch (e) { toast(e.message); }
+  };
+  const box = (key, label, title, warn, dflt = false) => {
+    const c = el("input", { type: "checkbox", checked: r[key] == null ? dflt : !!r[key], title });
+    c.addEventListener("change", () => set(key, c.checked, warn));
+    return el("label", { class: "row", style: "margin:0", title }, c, el("span", {}, label));
+  };
+  const lvl = el("select", { title: "Сила шумоподавления. Сильное может портить речь" },
+    ...[["0", "мягко"], ["1", "средне"], ["2", "сильно"]].map(([v, t]) => el("option", { value: v, selected: String(r.ns_level ?? 1) === v }, t)));
+  lvl.addEventListener("change", () => set("ns_level", Number(lvl.value)));
+  const facts = [];
+  if (r.echo_ms != null && r.echo_ms > -999) facts.push(`эхо приходит через ${Number(r.echo_ms).toFixed(1)} мс` + (r.echo_corr ? ` (уверенность ${Math.round(r.echo_corr * 100)}%)` : ""));
+  else facts.push("задержка эха: измерится, когда заиграет звук");
+  if (r.dsp != null && r.dsp >= 0) facts.push(`обработка звука занимает ${r.dsp}% времени`);
+  if (r.aec_hq && r.aec_hq_on === false) facts.push("точное эхоподавление не запустилось — работает лёгкое");
+  return [
+    el("div", { class: "row" },
+      box("hpf", "Фильтр снизу 90 Гц", "Убирает гул, вентилятор, удары и вибрацию корпуса — ниже 90 Гц речи нет", null, true),
+      box("ns_asr", "Шумоподавление и для распознавания",
+        "Выключено (лучше для распознавания): шумоподавление — только для детектора речи и слова активации, на сервер звук идёт без него")),
+    el("div", { class: "row" }, el("span", { class: "sub" }, "Сила шумоподавления"), lvl,
+      box("aec_hq", "Точное эхоподавление", "Длиннее фильтр (эхо до ~100 мс) — лучше в гулкой комнате, но нагрузка больше",
+        "Клиент перезагрузится, чтобы сменить режим эхоподавления. Продолжить?")),
+    el("div", { class: "hint" }, facts.join(" · ")),
+  ];
+}
+
 function musicRow(r) {
   const m = state.music || {};
   if (!m.multiroom || !r.connected || !(m.rooms && r.id in m.rooms)) return [];
@@ -595,6 +626,7 @@ function renderRooms(force) {
         card.append(el("div", { class: "row" },
           box("aec", "Эхоподавление", "Убирает из микрофона музыку и голос своего динамика — Руслана слышит команды поверх музыки"),
           box("ns", "Шумоподавление", "Убирает ровный фон: вентилятор, гул")));
+        if ((r.caps || []).includes("dsp")) card.append(...dspRows(r, mic));
       }
       if ((r.caps || []).includes("barge")) {
         // клиент 3.8+: слушать «стоп» и во время ответа (без эхоподавления — только если стоит близко к динамику)
