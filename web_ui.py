@@ -238,7 +238,16 @@ SETTINGS = [
          "help": "Пусто — Руслана сама запускает models/gigaedge/llama-server"},
     ]},
     {"id": "asr", "group": "Сервер и клиенты", "title": "Распознавание речи", "file": "rooms", "fields": [
-        {"key": "asr_threads", "label": "Потоков на распознавание", "type": "number",
+        {"key": "asr_engine", "label": "Модель распознавания", "type": "select",
+         "choices": [["vosk", "Vosk — потоковая Zipformer, ~110 МБ (как раньше)"],
+                     ["tinyasr", "TinyASR — Zipformer2 int4, ~70 МБ, точнее (bash scripts/rk3528/get_tinyasr.sh)"]],
+         "help": "Применяется после перезапуска. Если TinyASR не установлен, Руслана распознаёт Vosk (запись в журнале). "
+                 "Сравнить на своих записях: python3 scripts/asr_bench.py"},
+        {"key": "tinyasr_beam", "label": "TinyASR: ширина луча", "type": "number",
+         "help": "4 — точнее; 1 — быстрее (текст раньше после конца фразы). После перезапуска"},
+        {"key": "tinyasr_threads", "label": "TinyASR: потоков", "type": "number",
+         "help": "2 — обычно; 4 — быстрее, но меньше остаётся голосу и HA"},
+        {"key": "asr_threads", "label": "Vosk: потоков на распознавание", "type": "number",
          "help": "2 — обычно; больше — быстрее на длинных фразах, но меньше остаётся голосу и HA"},
         {"key": "sherpa_model", "label": "Папка модели Vosk", "type": "text",
          "help": "model-sherpa — по умолчанию. Маленькая модель экономит ~60 МБ, но ошибается чаще"},

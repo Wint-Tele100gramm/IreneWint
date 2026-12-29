@@ -68,6 +68,10 @@ DEFAULT_OPTIONS = {
     "token": "",                 # общий ключ для клиентов; пустой — без проверки (не рекомендуется)
     "sherpa_model": "model-sherpa",  # папка потоковой модели Vosk для sherpa-onnx
     "asr_threads": 2,            # потоков на распознавание (sherpa)
+    "asr_engine": "vosk",        # vosk | tinyasr (scripts/rk3528/get_tinyasr.sh)
+    "tinyasr_beam": 4,           # ширина луча второго прохода TinyASR (1 — жадный, быстрее)
+    "tinyasr_threads": 2,
+    "tinyasr_low_cpu": True,     # по ходу фразы — жадный поиск, луч — только в конце
     "local_room": "",            # имя комнаты для микрофона/динамика самой приставки ("" — выключено)
     "local_device": None,        # устройство ввода sounddevice (None — по умолчанию)
     "arbitration_ms": 450,       # окно, в котором одна фраза из нескольких комнат считается одной командой
@@ -439,6 +443,8 @@ class RoomServer:
         self.asr_memory = max(0, (_rss_mb() or 0) - (rss or 0)) if rss is not None else None
         logger.warning(f"Распознавание речи: {self.asr.name}")
 
+        if hasattr(self.asr, "context_fn"):
+            self.asr.context_fn = self._asr_context  # TinyASR: подсказки — имя и названия комнат и устройств
         self.boost = cpu_boost.get(options)
         logger.warning("Загружаю плагины и модель голоса (на слабой приставке — до полуминуты)")
         self.core = VACore()
@@ -629,6 +635,25 @@ class RoomServer:
         else:
             logger.info(f"{room.name}: «{heard}» ({source}) — здесь нечего останавливать")
         return what
+
+    def _asr_context(self):
+        """Подсказки распознаванию (TinyASR): имя помощника и слова из названий зон и устройств Home Assistant."""
+        names = " ".join(n.capitalize() for n in self.core.voiceAssNames[:1])
+        words = []
+        try:
+            import plugins.plugin_homeassistant as ha
+            for e in ha._entities:
+                for w in f"{e.get('area', '')} {e.get('name', '')}".split():
+                    w = w.strip(".,()\"'«»").lower()
+                    if len(w) > 2 and w.isalpha() and w not in words:
+                        words.append(w)
+        except Exception:
+            pass
+        for r in self.rooms.values():
+            for w in (r.name or "").lower().split():
+                if len(w) > 2 and w.isalpha() and w not in words:
+                    words.append(w)
+        return names, " ".join(words)[:2000]
 
     def task_token(self, room):
         """Метка начатой задачи: передать в run_in_commands(token=…) — после «стоп» её ответ не прозвучит."""

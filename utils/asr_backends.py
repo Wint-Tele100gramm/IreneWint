@@ -86,6 +86,16 @@ class _SherpaSession:
 
 
 def create_backend(options):
+    if options.get("asr_engine") == "tinyasr":
+        import logging
+        try:
+            from utils.tinyasr_backend import TinyAsrBackend
+            return TinyAsrBackend(options.get("tinyasr_model", "model-tinyasr"),
+                                  int(options.get("tinyasr_threads", options.get("asr_threads", 2))),
+                                  int(options.get("tinyasr_beam", 4)), bool(options.get("tinyasr_low_cpu", True)))
+        except Exception as e:                 # не собрана библиотека, нет модели — не оставляем Руслану глухой
+            logging.getLogger(__name__).warning(f"TinyASR не запустился ({e}) — распознаю Vosk. "
+                                                f"Установка: bash scripts/rk3528/get_tinyasr.sh")
     model_dir = options.get("sherpa_model", "model-sherpa")
     try:
         return SherpaBackend(model_dir, int(options.get("asr_threads", 2)))

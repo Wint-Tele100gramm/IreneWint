@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Замер распознавания речи: Vosk (как сейчас у Русланы) против GigaAM v4 — на ваших записях.
+"""Замер распознавания речи: Vosk (как сейчас у Русланы) против TinyASR и GigaAM v4 — на ваших записях.
 
     python3 scripts/asr_bench.py --prepare     собрать data/asr_refs.tsv: записи и их правильный текст
-    python3 scripts/asr_bench.py               замер на всех записях из data/asr_refs.tsv
+    python3 scripts/asr_bench.py               замер: Vosk и TinyASR (если стоит: scripts/rk3528/get_tinyasr.sh)
     python3 scripts/asr_bench.py --limit 40    только 40 записей (быстрее)
+    python3 scripts/asr_bench.py --tiny "tinyasr,tinyasr:1,tinyasr@4"
+                                               варианты TinyASR: «:N» — ширина луча (1 — жадный, быстрее),
+                                               «@N» — потоков (по умолчанию 2), «!» — без экономного режима
+    python3 scripts/asr_bench.py --models v4_rnnt_int8   добавить GigaAM (scripts/rk3528/get_gigaam.sh)
     python3 scripts/asr_bench.py --threads 4   потоков для GigaAM (Vosk — как в настройках Русланы)
 
 Записи:
@@ -165,7 +169,29 @@ def worker(args):
     files = json.load(open(args.worker_files, encoding="utf-8"))
     out = {"engine": args.worker, "rss_start": rss_mb(), "results": []}
     t0 = time.time()
-    if args.worker == "vosk":
+    if args.worker.startswith("tinyasr"):
+        sys.path.insert(0, ROOT)
+        from utils.tinyasr_backend import TinyAsrBackend
+        spec = args.worker[len("tinyasr"):]
+        beam = int(re.search(r":(\d+)", spec).group(1)) if ":" in spec else 4
+        threads = int(re.search(r"@(\d+)", spec).group(1)) if "@" in spec else 2
+        out["rss_imports"] = rss_mb()
+        backend = TinyAsrBackend(threads=threads, beam=beam, low_cpu="!" not in spec)
+        opts = load_json(os.path.join(ROOT, "options", "core.json"))
+        backend.set_context(str(opts.get("voiceAssNames") or "руслана").split("|")[0].capitalize())
+        out["model"] = f"{backend.model_file}, луч {beam}"
+        out["threads"] = threads
+
+        def run(pcm):
+            s = backend.session(endpointing=False)
+            t = time.time()
+            step = 3200                                  # 0,1 с — как приходит с клиента
+            for i in range(0, len(pcm), step):
+                s.accept(pcm[i:i + step])
+            t_end = time.time()
+            text = s.finish()
+            return {"raw": text, "punct": s.raw}, time.time() - t, time.time() - t_end
+    elif args.worker == "vosk":
         sys.path.insert(0, ROOT)
         from utils.asr_backends import SherpaBackend
         opts = load_json(os.path.join(ROOT, "options", "rooms.json"))
@@ -260,8 +286,16 @@ def bench(args):
     if not rows:
         sys.exit(f"В {REFS} нет записей, которые есть на диске")
     engines = [("vosk", RUSLANA_PY)]
+    tiny_ok = os.path.isfile(os.path.join(ROOT, "model-tinyasr", "libtinyasr.so"))
+    for name in [n.strip() for n in args.tiny.split(",") if n.strip()]:
+        if not tiny_ok:
+            print("Нет TinyASR (model-tinyasr/libtinyasr.so) — запустите scripts/rk3528/get_tinyasr.sh; пропускаю")
+            break
+        engines.append((name, RUSLANA_PY))
     for name in args.models.split(","):
         name = name.strip()
+        if not name:
+            continue
         if not os.path.isfile(os.path.join(GIGAAM_DIR, name, "DONE")):
             print(f"Нет {name} в models/gigaam — запустите scripts/rk3528/get_gigaam.sh; пропускаю")
             continue
@@ -280,7 +314,7 @@ def bench(args):
 
     # ---- сводка
     print("\n" + "=" * 100)
-    head = f"{'модель':<16}{'ошибок (WER)':>14}{'фраз без ошибок':>17}{'после конца фразы':>19}" \
+    head = f"{'модель':<18}{'ошибок (WER)':>14}{'фраз без ошибок':>17}{'после конца фразы':>19}" \
            f"{'на 1 с речи':>13}{'загрузка':>10}{'память':>9}"
     print(head)
     summary = {}
@@ -302,7 +336,7 @@ def bench(args):
         wer_s = f"{wer:.1f}%" if wer is not None else "—"
         exact_s = f"{exact}/{checked}" if checked else "—"
         after_s = f"{after[len(after) // 2]:.2f} с"
-        print(f"{name:<16}{wer_s:>14}{exact_s:>17}{after_s:>19}{per_sec:>11.2f} с{r['load_sec']:>8.1f} с{mem:>7} МБ")
+        print(f"{name:<18}{wer_s:>14}{exact_s:>17}{after_s:>19}{per_sec:>11.2f} с{r['load_sec']:>8.1f} с{mem:>7} МБ")
     print("\n«после конца фразы» — медиана задержки текста после того, как человек договорил (у Vosk почти всё "
           "считается по ходу речи);\n«на 1 с речи» — сколько секунд счёта на секунду звука; «память» — сколько "
           "добавила модель (без PyTorch и прочих библиотек).")
@@ -322,7 +356,7 @@ def bench(args):
         print(f"{row[0]}  ({mark}: «{row[1]}»)")
         for n in names:
             ok = " ✓" if row[2] and norm(hyps[n]) == norm(row[1]) else ""
-            print(f"    {n:<14} «{hyps[n]}»{ok}")
+            print(f"    {n:<16} «{hyps[n]}»{ok}")
             e2e = results[n]["results"][i]["texts"].get("e2e")
             if e2e:
                 print(f"    {'':<14} e2e: «{e2e}»")
@@ -344,8 +378,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prepare", action="store_true", help="собрать data/asr_refs.tsv")
     ap.add_argument("--dumps", default="", help="папка сохранённых фраз (по умолчанию — из настроек сервера)")
-    ap.add_argument("--models", default="v4_rnnt_int8,v4_ctc_int8",
-                    help="какие GigaAM сравнивать (папки в models/gigaam), через запятую")
+    ap.add_argument("--models", default="",
+                    help="какие GigaAM сравнивать (папки в models/gigaam), через запятую: v4_rnnt_int8,v4_ctc_int8")
+    ap.add_argument("--tiny", default="tinyasr,tinyasr:1",
+                    help="варианты TinyASR через запятую: tinyasr[:луч][@потоков][!] (по умолчанию луч 4 и 1)")
     ap.add_argument("--threads", type=int, default=4, help="потоков для GigaAM")
     ap.add_argument("--vosk-threads", type=int, default=0, help="потоков для Vosk (по умолчанию — из настроек)")
     ap.add_argument("--limit", type=int, default=0, help="не больше стольких записей")

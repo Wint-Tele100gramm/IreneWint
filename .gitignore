@@ -26,3 +26,4 @@ __pycache__/
 hardware/gen/gnd_links.json
 /wakeword_test
 linux_client/wake/ruslana_wake
+/model-tinyasr/
